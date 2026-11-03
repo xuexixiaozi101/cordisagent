@@ -10,8 +10,10 @@
   ],
   "license": "MIT",
   "scripts": {
-    "lint": "eslint --cache",
+    "lint": "eslint --cache --ext .ts packages",
     "yakumo": "node --expose-internals --import tsx --import @cordisjs/unyaml node_modules/yakumo/lib/cli.js",
+    "agent": "node --import tsx packages/agent/examples/chat.ts",
+    "agent:run": "node --import tsx packages/agent/examples/run.ts",
     "build": "yarn yakumo esbuild && yarn yakumo tsc",
     "test": "yarn yakumo vitest --import tsx",
     "test:text": "shx rm -rf coverage && yarn test --coverage --coverage.reporter text",

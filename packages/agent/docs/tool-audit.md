@@ -1,0 +1,37 @@
+# 工具审计（Phase 0）
+
+> 对应当前源码与测试基线。旧版本中“env/stdin/cwd 被忽略、未知参数静默忽略、
+> write 覆盖无 diff”的结论已经过期。
+
+## 已确认可用
+
+- `bash` 支持 `env`、`stdin`、`cwd`，超时/取消会返回 `exitCode` 或 signal；
+- `read` / `grep` / `find` / `ls` 支持逐调用 `cwd`；
+- 所有工具拒绝未知参数，并给出期望的 key 列表；
+- `write` 覆盖已有文件时返回 diff；`append` 也显示新旧差异；
+- `edit` 支持唯一匹配、`replaceAll`、正则与 `$1` 捕获；
+- 文件类工具使用 head 截断，`bash` 使用 tail 截断；超过行/字节上限时完整输出
+  落到 0600 临时文件，并在结果里给出路径；
+- `read` 拒绝二进制与超大文件；`grep` / `find` / 递归 `ls` 跳过
+  `node_modules` 与 `.git`。
+
+## 仍存在的工具层缺口
+
+- `read` 没有图片/PDF 支持；二进制文件直接报错。目标 B 使用 DeepSeek 文本模型，
+  暂不阻塞，但不适合多模态场景。
+- `bash` 只 kill 直接子进程，没有杀整个进程组；后台进程可能残留。
+- `bash` 超时后没有在结果文本里明确写 “timed out”，只能从 `(signal SIGKILL)` 推断。
+- 没有文件 mutation 队列/锁；多个 agent 或进程同时 edit/write 同一文件有覆盖风险。
+- `grep` 使用 JavaScript 正则逐行扫描，不是 ripgrep；大仓库性能会明显更差。
+- 只忽略 `node_modules` / `.git`，没有解析 `.gitignore`。
+- 没有 MCP、codemode、tool_search 或用户自定义工具的加载机制；目前依赖
+  `ctx.tools.register()` 的代码级扩展。
+
+## 验证方式
+
+```sh
+yarn test agent
+```
+
+覆盖在 `tests/builtin-tools.spec.ts`、`tests/output-accumulator.spec.ts`、
+`tests/truncate.spec.ts`。真实 DeepSeek smoke 需要人工执行 `examples/run.ts`。

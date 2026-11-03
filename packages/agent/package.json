@@ -1,0 +1,38 @@
+{
+  "name": "@cordisjs/plugin-agent",
+  "description": "Composable agent loop for cordis",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "scripts": {
+    "start": "node --import tsx examples/chat.ts",
+    "run": "node --import tsx examples/run.ts",
+    "test": "vitest run"
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib"
+  ],
+  "keywords": [
+    "cordis",
+    "plugin",
+    "agent",
+    "llm"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "cordis": "^4.0.0-rc.8"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.8"
+  }
+}
