@@ -237,7 +237,8 @@ describe('branch persistence', () => {
 
     const firstAssistant = agent.session.events.find(event => event.type === 'assistant/message')!
     await agent.branchFrom(firstAssistant.id)
-    // Appending after a branch establishes the new leaf durably.
+    // A branch marker already establishes the new leaf durably; this also
+    // exercises a following message on that branch.
     agent.send('q3')
     await agent.whenIdle()
     const expectedLeaf = agent.session.leafId
@@ -253,5 +254,48 @@ describe('branch persistence', () => {
     // All entries, including the abandoned branch, survive the round trip.
     expect(resumed.events.filter(event => event.type === 'assistant/message')).toHaveLength(3)
     await resumedCtx.fiber.dispose()
+  })
+
+  it('persists a branch even before the next message', async () => {
+    const dir = tempDir()
+
+    const first = new ScriptedAdapter([text('a1')])
+    const ctx = new Context()
+    await mountHarness(ctx, { sessions: { dir }, settings: {}, codingPrompt: false })
+    ctx.llm.register('mock', first)
+    const agent = ctx.agents.create({ provider: 'mock', model: 'mock', sessionId: 'tree-leaf' })
+    agent.send('q1')
+    await agent.whenIdle()
+
+    const assistant = agent.session.events.find(event => event.type === 'assistant/message')!
+    await agent.branchFrom(assistant.id)
+    const expectedLeaf = agent.session.leafId
+    await ctx.fiber.dispose()
+
+    const resumedCtx = new Context()
+    await mountHarness(resumedCtx, { sessions: { dir }, settings: {}, codingPrompt: false })
+    const resumed = resumedCtx.sessions.open('tree-leaf')
+    expect(resumed.leafId).toBe(expectedLeaf)
+    expect(resumed.deriveMessages().map(message => message.role)).toEqual(['user', 'assistant'])
+    await resumedCtx.fiber.dispose()
+  })
+
+  it('omits a context_edit target from the model projection', async () => {
+    const ctx = new Context()
+    await mountServices(ctx)
+    const agent = ctx.agents.create({ provider: 'mock', model: 'mock' })
+
+    agent.session.append('user/message', { turn: 0, message: createUserMessage('q1') })
+    const assistant = agent.session.append('assistant/message', {
+      turn: 0,
+      step: 0,
+      message: createAssistantMessage([{ type: 'text', text: 'failed attempt' }]),
+      usage: { inputTokens: 10, outputTokens: 5 },
+    })
+    agent.session.append('context_edit', { targetId: assistant.id, replacement: null })
+
+    expect(agent.session.deriveMessages().map(message => message.role)).toEqual(['user'])
+    expect(agent.session.lastUsage()).toBeUndefined()
+    await ctx.fiber.dispose()
   })
 })

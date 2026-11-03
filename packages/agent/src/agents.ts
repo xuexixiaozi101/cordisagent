@@ -7,6 +7,7 @@
 
 import { Context, Service } from 'cordis'
 import { Agent } from './agent.ts'
+import { validateModelProfile } from './settings.ts'
 import type { AgentOptions, CreateAgentOptions } from './types.ts'
 
 /** Declarative startup configuration. */
@@ -42,7 +43,16 @@ export class AgentService extends Service {
       contextWindow: options.contextWindow ?? profile?.contextWindow,
       maxTokens: options.maxTokens ?? profile?.maxTokens,
       temperature: options.temperature ?? profile?.temperature,
+      requestTimeoutMs: options.requestTimeoutMs ?? profile?.requestTimeoutMs,
     }
+    validateModelProfile({
+      provider: resolved.provider ?? '',
+      model: resolved.model ?? '',
+      ...resolved.contextWindow === undefined ? {} : { contextWindow: resolved.contextWindow },
+      ...resolved.maxTokens === undefined ? {} : { maxTokens: resolved.maxTokens },
+      ...resolved.temperature === undefined ? {} : { temperature: resolved.temperature },
+      ...resolved.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: resolved.requestTimeoutMs },
+    })
     const session = options.session ?? this.ctx.sessions.create(options.sessionId)
     if (this.agents.has(session.id)) {
       throw new Error(`agent "${session.id}" is already registered`)

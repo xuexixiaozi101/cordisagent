@@ -27,29 +27,30 @@
 |---|---|---|
 | Agent loop | ✅ | 流式响应、工具循环、steering、取消、并行工具、重试 |
 | Session | ✅ | append-only JSONL、会话树、resume、删除 |
-| Compaction | 🟡 | 阈值触发 + LLM 结构化摘要；无 overflow recovery / context_edit |
+| Compaction | 🟡 | 阈值摘要 + overflow recovery + context_edit；文件清单仍不跨 checkpoint 累积 |
 | Tools | ✅ | 8 个基础工具、head/tail 截断、超限落盘、diff、未知参数拒绝 |
-| Provider | 🟡 | 仅 OpenAI-compatible；DeepSeek 可用；无环境变量凭证/模型能力表 |
-| System prompt | 🔴 | 示例只注册一句 identity；无基础 coding prompt / AGENTS.md 发现 |
+| Provider | ✅ | DeepSeek/OpenAI-compatible；环境变量凭证、默认 baseURL、limits 校验 |
+| System prompt | ✅ | 默认 coding prompt + cwd/环境 + AGENTS.md 发现；可用 `codingPrompt:false` 关闭 |
 | TUI | 🟡 | 流式、树、resume、删除；无 @file、图片、模型选择、导出 |
 | Headless | 🟡 | 一次性 `run.ts` 打印文本；无 JSON event / RPC |
 | Team | 🟡 | 任务板 + 消息路由；worker 在内存、共享 cwd、无 transcript 持久化 |
 | Safety | 🔴 | 无 trust/确认/沙箱；bash 超时只 kill 直接子进程 |
 | CI | 🟡 | 根 lint/build/test 已覆盖；本地通过，尚未 push 触发远端 CI |
 
-规模基线：22 个源码模块、约 5,914 行；103 个测试、约 2,306 行。
+规模基线：23 个源码模块、约 6,300 行；116 个测试（agent 包），全仓 279 个测试。
 
 ## 3. 目标 B 验收清单
 
 ### P0 — 不完成就不能称为“完整”
 
-- [ ] 默认 coding system prompt：工作目录、环境、工具使用纪律、编辑前先读；
-- [ ] 项目上下文发现：至少支持 `AGENTS.md`（或等价文件）；
-- [ ] DeepSeek profile：从配置/环境变量读取 key，校验 contextWindow 与 maxTokens；
-- [ ] overflow recovery：length/context-overflow 时省略失败尝试、压缩、重试一次；
-- [ ] 请求超时 + 可重试错误分类：401/400 不重试，429/5xx 退避；
-- [ ] 分支 leaf 持久化：`branch()` 后直接退出，resume 仍回到新分支；
-- [ ] 一条 SSE fixture 端到端测试 + 一条真实 DeepSeek 手动 smoke。
+- [x] 默认 coding system prompt：工作目录、环境、工具使用纪律、编辑前先读；
+- [x] 项目上下文发现：至少支持 `AGENTS.md`（或等价文件）；
+- [x] DeepSeek profile：从配置/环境变量读取 key，校验 contextWindow 与 maxTokens；
+- [x] overflow recovery：length/context-overflow 时省略失败尝试、压缩、重试一次；
+- [x] 请求超时 + 可重试错误分类：401/400 不重试，429/5xx 退避；
+- [x] 分支 leaf 持久化：`branch()` 后直接退出，resume 仍回到新分支；
+- [x] 一条 SSE fixture 端到端测试；
+- [x] 一条真实 DeepSeek 手动 smoke（`examples/run.ts "Reply with exactly: OK"` 返回 OK）。
 
 ### P1 — 日常使用体验
 
@@ -66,26 +67,24 @@
 - [ ] token/cost 预算与可观测性（耗时、重试次数、上下文占用）；
 - [ ] telemetry / 崩溃恢复 / 大输出压测。
 
-## 4. 已知风险（Phase 0 未修）
+## 4. 已知风险（仍未修）
 
-- `Session.branch()` 只改内存 leaf；分支后直接退出，resume 会回到最后一条事件所在路径。
 - compaction 的 `readFiles` / `modifiedFiles` 只从本次被压缩消息提取，不合并上一次 checkpoint。
 - `bash` 超时/取消只 kill 直接子进程，不杀进程组；后台子进程可能残留。
 - team worker 共享同一个 cwd，没有 worktree 隔离；team 状态只在内存。
 - `summaries()` 每次扫描全部 JSONL；没有 session header/version/lock。
-- 重试不区分 401/400/429，且没有请求超时。
-- 系统提示目前由示例注册，库本身没有默认 coding prompt。
 
 ## 5. 基线命令
 
 ```sh
-yarn test agent        # 103 passed
+yarn test agent        # 116 passed
+yarn test              # 279 passed in the whole workspace
 yarn build agent       # esbuild + tsc
-yarn lint              # now scans packages
+yarn lint              # scans packages
 npx tsc --noEmit -p packages/agent
 ```
 
-## 6. 为什么先做 Phase 0
+## 6. Phase 0 基线的意义
 
 - **没有提交/CI**：约 6,000 行改动不可见，回归无法拦截；CI 的 publish 步骤也可能误发布新包。
   本次已把包标为 `private: true`，并让根 lint 真正扫描 `packages`。
@@ -93,4 +92,4 @@ npx tsc --noEmit -p packages/agent
 - **没有验收标准**：无法判断“完整”是否达成，也无法向他人证明完成度。
 - **没有基线证据**：性能、上下文、稳定性问题没有对照，改动容易反复。
 
-Phase 0 不改变 agent 行为，只把已有成果固化成可回归、可度量、可继续迭代的基线。
+Phase 0 本身不改变 agent 行为，只把已有成果固化成可回归、可度量、可继续迭代的基线。随后完成的 P0 项都建立在这个基线之上。

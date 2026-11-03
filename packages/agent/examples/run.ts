@@ -18,11 +18,6 @@ await mountHarness(ctx, {
   sessions: { dir: `${dir}/.sessions` },
 })
 
-ctx.systemPrompt.register({
-  name: 'identity',
-  content: 'You are a concise assistant. Use tools when they help.',
-})
-
 await ctx.plugin(builtinTools, { cwd: process.cwd() })
 
 await ctx.plugin(OpenAIAdapterPlugin)

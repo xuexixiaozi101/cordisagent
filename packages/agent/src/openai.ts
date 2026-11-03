@@ -62,6 +62,10 @@ export class OpenAIAdapter implements LlmAdapter {
       throw new LlmError(
         `provider returned HTTP ${response.status}${detail ? `: ${detail.slice(0, 500)}` : ''}`,
         'PROVIDER_HTTP',
+        {
+          status: response.status,
+          ...parseRetryAfter(response.headers.get('retry-after')),
+        },
       )
     }
     if (!response.body) throw new LlmError('provider returned an empty body', 'NO_BODY')
@@ -154,6 +158,16 @@ function textOf(message: Message): string {
     .filter(block => block.type === 'text')
     .map(block => (block as { text: string }).text)
     .join('')
+}
+
+/** Parse `Retry-After` seconds or HTTP date into a millisecond delay. */
+function parseRetryAfter(value: string | null): { retryAfterMs?: number } {
+  if (!value) return {}
+  const seconds = Number(value)
+  if (Number.isFinite(seconds) && seconds >= 0) return { retryAfterMs: seconds * 1000 }
+  const date = Date.parse(value)
+  if (Number.isFinite(date)) return { retryAfterMs: Math.max(0, date - Date.now()) }
+  return {}
 }
 
 function mapFinish(reason: string): FinishReason {

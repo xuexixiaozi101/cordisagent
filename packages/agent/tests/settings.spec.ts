@@ -83,6 +83,50 @@ describe('settings', () => {
     await ctx.fiber.dispose()
   })
 
+  it('uses provider environment variables and the DeepSeek default base URL', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SettingsService, {
+      dir: tempDir(),
+      model: { provider: 'deepseek', model: 'deepseek-chat' },
+      env: { DEEPSEEK_API_KEY: 'sk-env' },
+    })
+    expect(ctx.settings.apiKey('deepseek')).toBe('sk-env')
+    expect(ctx.settings.baseURL('deepseek')).toBe('https://api.deepseek.com/v1')
+    await ctx.fiber.dispose()
+
+    const proxy = new Context()
+    await proxy.plugin(SettingsService, {
+      dir: tempDir(),
+      model: { provider: 'deepseek', model: 'deepseek-chat' },
+      env: { DEEPSEEK_API_KEY: 'sk-env', DEEPSEEK_BASE_URL: 'https://proxy.test/v1' },
+    })
+    expect(proxy.settings.baseURL('deepseek')).toBe('https://proxy.test/v1')
+    await proxy.fiber.dispose()
+  })
+
+  it('prefers a stored credential over the environment', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SettingsService, {
+      dir: tempDir(),
+      model: { provider: 'deepseek', model: 'deepseek-chat' },
+      auth: { deepseek: 'sk-file' },
+      env: { DEEPSEEK_API_KEY: 'sk-env' },
+    })
+    expect(ctx.settings.apiKey('deepseek')).toBe('sk-file')
+    await ctx.fiber.dispose()
+  })
+
+  it('rejects invalid context and output limits', () => {
+    expect(() => loadSettings({
+      dir: tempDir(),
+      model: { provider: 'deepseek', model: 'deepseek-chat', contextWindow: 100, maxTokens: 200 },
+    })).toThrow(/smaller than contextWindow/)
+    expect(() => loadSettings({
+      dir: tempDir(),
+      model: { provider: 'deepseek', model: 'deepseek-chat', contextWindow: 0 },
+    })).toThrow(/contextWindow/)
+  })
+
   it('uses a lone credential for a mismatched provider name', async () => {
     const ctx = new Context()
     await ctx.plugin(SettingsService, {

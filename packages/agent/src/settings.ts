@@ -22,6 +22,8 @@ export interface ModelProfile {
   /** Per-request output-token cap. */
   maxTokens?: number
   temperature?: number
+  /** Per-attempt request timeout; `0` disables it. */
+  requestTimeoutMs?: number
 }
 
 /** Provider route → credential. The keys `*` and `default` are fallbacks. */
@@ -38,6 +40,8 @@ export interface SettingsConfig {
   model?: Partial<ModelProfile>
   /** Inline credentials; explicit entries win over the file. */
   auth?: AuthStore
+  /** Environment used for credential/base-URL fallbacks. Default `process.env`. */
+  env?: NodeJS.ProcessEnv
 }
 
 /** Result of a synchronous config read. */
@@ -49,6 +53,22 @@ export interface LoadedSettings {
 }
 
 const EMPTY_MODEL: ModelProfile = { provider: '', model: '' }
+
+/** DeepSeek and OpenAI endpoints when the profile omits `baseURL`. */
+const DEFAULT_BASE_URLS: Record<string, string> = {
+  deepseek: 'https://api.deepseek.com/v1',
+  openai: 'https://api.openai.com/v1',
+}
+
+/** Environment variable each supported provider uses for its API key. */
+const DEFAULT_KEY_ENV: Record<string, string> = {
+  deepseek: 'DEEPSEEK_API_KEY',
+  openai: 'OPENAI_API_KEY',
+}
+
+function providerEnvPrefix(provider: string): string {
+  return provider.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_')
+}
 
 /**
  * Read a config directory. Tolerant by design: absent files yield empty
@@ -76,7 +96,35 @@ export function loadSettings(config: SettingsConfig = {}): LoadedSettings {
   }
   auth = { ...auth, ...config.auth }
 
-  return { model: model ?? EMPTY_MODEL, auth, loaded }
+  const resolved = model ?? EMPTY_MODEL
+  if (loaded) validateModelProfile(resolved)
+  return { model: resolved, auth, loaded }
+}
+
+/** Fail early on nonsensical model limits instead of sending a broken request. */
+export function validateModelProfile(model: ModelProfile): void {
+  if (model.contextWindow !== undefined) {
+    if (!Number.isFinite(model.contextWindow) || model.contextWindow <= 0) {
+      throw new Error('model contextWindow must be a positive number')
+    }
+  }
+  if (model.maxTokens !== undefined) {
+    if (!Number.isFinite(model.maxTokens) || model.maxTokens < 0) {
+      throw new Error('model maxTokens must be zero or a positive number')
+    }
+  }
+  if (model.contextWindow !== undefined && model.maxTokens !== undefined
+    && model.maxTokens > 0 && model.maxTokens >= model.contextWindow) {
+    throw new Error('model maxTokens must be smaller than contextWindow')
+  }
+  if (model.requestTimeoutMs !== undefined
+    && (!Number.isFinite(model.requestTimeoutMs) || model.requestTimeoutMs < 0)) {
+    throw new Error('model requestTimeoutMs must be zero or a positive number')
+  }
+  if (model.temperature !== undefined
+    && (!Number.isFinite(model.temperature) || model.temperature < 0 || model.temperature > 2)) {
+    throw new Error('model temperature must be between 0 and 2')
+  }
 }
 
 /** Accept either a single profile or `{ models: [...], default }`. */
@@ -95,6 +143,7 @@ function normalizeModel(raw: any): ModelProfile {
     ...value.contextWindow === undefined ? {} : { contextWindow: Number(value.contextWindow) },
     ...value.maxTokens === undefined ? {} : { maxTokens: Number(value.maxTokens) },
     ...value.temperature === undefined ? {} : { temperature: Number(value.temperature) },
+    ...value.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: Number(value.requestTimeoutMs) },
   }
 }
 
@@ -118,6 +167,7 @@ export class SettingsService extends Service {
   readonly model: ModelProfile
   readonly auth: AuthStore
   readonly loaded: boolean
+  private readonly env: NodeJS.ProcessEnv
 
   constructor(ctx: Context, config: SettingsConfig = {}) {
     super(ctx, 'settings')
@@ -125,19 +175,25 @@ export class SettingsService extends Service {
     this.model = settings.model
     this.auth = settings.auth
     this.loaded = settings.loaded
+    this.env = config.env ?? process.env
   }
 
-  /** Credential for a provider route, honoring `*`/`default` and single-entry fallbacks. */
+  /** Credential for a provider route, honoring config then environment fallbacks. */
   apiKey(provider = this.model.provider): string | undefined {
     const direct = this.auth[provider] ?? this.auth['*'] ?? this.auth['default']
     if (direct) return direct
+    const envName = DEFAULT_KEY_ENV[provider] ?? `${providerEnvPrefix(provider)}_API_KEY`
+    if (envName && this.env[envName]) return this.env[envName]
     // Convenience: a single stored credential serves every provider route.
     const entries = Object.values(this.auth)
     return entries.length === 1 ? entries[0] : undefined
   }
 
   baseURL(provider = this.model.provider): string | undefined {
-    return this.model.provider === provider ? this.model.baseURL : undefined
+    if (this.model.provider === provider && this.model.baseURL) return this.model.baseURL
+    const envName = `${providerEnvPrefix(provider)}_BASE_URL`
+    if (this.env[envName]) return this.env[envName]
+    return DEFAULT_BASE_URLS[provider]
   }
 
   /** The loaded profile, failing loudly when none was configured. */
@@ -147,6 +203,7 @@ export class SettingsService extends Service {
         'no model configured: provide model.json with { provider, model } or pass SettingsConfig.model',
       )
     }
+    validateModelProfile(this.model)
     return this.model
   }
 }

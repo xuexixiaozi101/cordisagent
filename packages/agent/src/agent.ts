@@ -9,6 +9,7 @@
 import type { Context } from 'cordis'
 import { BlockAssembler, createAssistantMessage, createToolResultMessage, createUserMessage } from './message.ts'
 import { compactMessages, estimateContextTokens, estimateTokens } from './compaction.ts'
+import { isContextOverflowError, isRetryableError, LlmError, LlmErrorCode } from './llm.ts'
 import { joinPrompts } from './system-prompt.ts'
 import { collectBranchEntries, type Session } from './session.ts'
 import type {
@@ -20,6 +21,7 @@ import type {
   FinishReason,
   GenerateOptions,
   Message,
+  StreamChunk,
   ToolCallBlock,
   ToolResult,
   ToolResultBlock,
@@ -28,6 +30,12 @@ import type {
 
 /** Default number of parallel-safe tool calls admitted at once. */
 export const DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10
+
+/** Default per-attempt request timeout. */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 300_000
+
+/** Upper bound for retry backoff, including provider `Retry-After` hints. */
+const MAX_RETRY_DELAY_MS = 30_000
 
 /**
  * One live agent. Input is queued in two ordered lists: `next-turn` input
@@ -43,6 +51,7 @@ export class Agent {
   private disposed = false
   private _status: AgentStatus = 'idle'
   private turn = 0
+  private overflowRecoveryUsed = false
 
   constructor(
     private readonly ctx: Context,
@@ -132,6 +141,7 @@ export class Agent {
   private async runTurn(): Promise<void> {
     const claimed = this.nextTurn.splice(0)
     const turn = ++this.turn
+    this.overflowRecoveryUsed = false
     const abort = new AbortController()
     this.abort = abort
     this.setStatus('running')
@@ -233,35 +243,78 @@ export class Agent {
     signal.throwIfAborted()
     const maxRetries = Math.max(0, this.options.maxRetries ?? 2)
     const retryDelay = Math.max(0, this.options.retryDelayMs ?? 250)
+    const requestTimeoutMs = this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     let attempt = 0
+
     while (true) {
-      const options = this.buildRequest(signal)
+      const attemptSignal = this.createAttemptSignal(signal, requestTimeoutMs)
       const assembler = new BlockAssembler()
       let index = 0
       let failure: unknown
       this.ctx.emit('agent/assistant-stream', this, { type: 'start', turn, step })
       try {
+        const options = this.buildRequest(attemptSignal.signal)
         const stream = this.ctx.waterfall('llm/stream', options, () => this.ctx.llm.stream(options))
-        for await (const chunk of stream) {
-          if (signal.aborted) break
+        for await (const chunk of this.watchStream(stream, attemptSignal.signal)) {
+          if (attemptSignal.signal.aborted) break
           assembler.push(chunk)
           this.emitStreamFrame({ type: 'chunk', turn, step, index: index++, chunk })
         }
       } catch (error: unknown) {
         failure = error
+      } finally {
+        attemptSignal.cleanup()
       }
 
       const aborted = signal.aborted
+      const timedOut = attemptSignal.timedOut()
+      if (timedOut && failure === undefined) {
+        failure = new LlmError(
+          `model request timed out after ${requestTimeoutMs}ms`,
+          LlmErrorCode.TIMEOUT,
+        )
+      }
+
       const blocks = assembler.blocks()
-      const errored = failure !== undefined || assembler.finish === 'error'
+      const finish = assembler.finish
+      const overflow = !aborted && !timedOut
+        && (finish === 'max-tokens' || isContextOverflowError(failure))
+
+      if (overflow && !this.overflowRecoveryUsed) {
+        this.overflowRecoveryUsed = true
+        const reason: 'length' | 'context' = finish === 'max-tokens' ? 'length' : 'context'
+        this.emitStreamFrame({ type: 'end', turn, step, outcome: 'abandoned' })
+        const message = blocks.length > 0 ? createAssistantMessage(blocks) : undefined
+        if (message) {
+          const event = this.session.append('assistant/message', {
+            turn,
+            step,
+            message,
+            usage: assembler.usage,
+          })
+          const edit = { targetId: event.id, replacement: null }
+          this.session.append('context_edit', edit)
+          this.ctx.emit('agent/context-edit', this, edit)
+        }
+        this.ctx.emit('agent/overflow-recovery', this, reason)
+        // Force a summary even if the estimate is below the normal threshold;
+        // the provider just told us the request was too large.
+        await this.compactIfNeeded(signal, true)
+        attempt = 0
+        signal.throwIfAborted()
+        continue
+      }
+
+      const errored = failure !== undefined || finish === 'error'
       if (errored && !aborted) {
         this.emitStreamFrame({ type: 'end', turn, step, outcome: 'abandoned' })
-        if (blocks.length === 0 && attempt < maxRetries) {
+        const terminal = failure ?? new Error(`model request for agent "${this.id}" failed`)
+        if (blocks.length === 0 && attempt < maxRetries && isRetryableError(terminal)) {
           attempt += 1
-          await this.delay(retryDelay * attempt, signal)
+          await this.delay(this.retryWait(retryDelay, attempt, terminal), signal)
           continue
         }
-        throw failure ?? new Error(`model request for agent "${this.id}" failed`)
+        throw terminal
       }
 
       const message = blocks.length > 0 || !aborted ? createAssistantMessage(blocks) : undefined
@@ -269,7 +322,7 @@ export class Agent {
         this.session.append('assistant/message', { turn, step, message, usage: assembler.usage })
       }
       this.emitStreamFrame({ type: 'end', turn, step, outcome: 'committed' })
-      return { message, finish: aborted ? 'aborted' : assembler.finish }
+      return { message, finish: aborted ? 'aborted' : finish }
     }
   }
 
@@ -371,18 +424,18 @@ export class Agent {
    * mounted; the request-time fallback trim in {@link buildRequest} still keeps
    * the window bounded when it is absent.
    */
-  private async compactIfNeeded(signal: AbortSignal): Promise<void> {
+  private async compactIfNeeded(signal: AbortSignal, force = false): Promise<void> {
     const compaction = this.ctx.get('compaction')
     if (!compaction || !this.options.provider || !this.options.model) return
     const contextWindow = this.options.contextWindow ?? 0
-    if (contextWindow <= 0) return
+    if (contextWindow <= 0 && !force) return
     // Align the trigger with the request-time budget so the fallback trim in
     // buildRequest never drops history before a summary can replace it.
     const system = this.renderSystem()
     const reserved = (this.options.maxTokens ?? 0) + (system ? estimateTokens(system) : 0)
     const messages = this.session.deriveMessages()
     const tokensBefore = estimateContextTokens(messages, this.session.lastUsage()).tokens
-    if (!compaction.shouldCompact(tokensBefore, contextWindow, reserved)) return
+    if (!force && !compaction.shouldCompact(tokensBefore, contextWindow, reserved)) return
     try {
       const entry = await compaction.compact({
         session: this.session,
@@ -399,6 +452,76 @@ export class Agent {
       // A failed summary must not fail the turn; the fallback trim still applies.
       this.ctx.emit('agent/compaction-failed', this, error)
     }
+  }
+
+  /** Stop consuming even when an adapter ignores the abort signal. */
+  private async* watchStream(
+    stream: AsyncIterable<StreamChunk>,
+    signal: AbortSignal,
+  ): AsyncIterable<StreamChunk> {
+    const iterator = stream[Symbol.asyncIterator]()
+    let onAbort: (() => void) | undefined
+    const aborted = new Promise<never>((_resolve, reject) => {
+      if (signal.aborted) return reject(signal.reason)
+      onAbort = () => reject(signal.reason)
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      while (true) {
+        const result = await Promise.race([iterator.next(), aborted])
+        if (result.done) return
+        yield result.value
+      }
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort)
+      try {
+        // Do not await: a non-cooperative adapter may never settle its return.
+        const closing = iterator.return?.()
+        if (closing) Promise.resolve(closing).catch(() => {})
+      } catch {
+        // The adapter may already be torn down after an abort.
+      }
+    }
+  }
+
+  /** Combine the turn signal with a per-attempt timeout. */
+  private createAttemptSignal(signal: AbortSignal, timeoutMs: number): {
+    signal: AbortSignal
+    cleanup: () => void
+    timedOut: () => boolean
+  } {
+    if (timeoutMs <= 0) {
+      return { signal, cleanup: () => {}, timedOut: () => false }
+    }
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort(new LlmError(
+        `model request timed out after ${timeoutMs}ms`,
+        LlmErrorCode.TIMEOUT,
+      ))
+    }, timeoutMs)
+    timer.unref?.()
+    const onAbort = () => controller.abort(signal.reason)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    return {
+      signal: controller.signal,
+      cleanup: () => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+      },
+      timedOut: () => timedOut,
+    }
+  }
+
+  /** Exponential backoff, honoring a provider `Retry-After` hint. */
+  private retryWait(baseMs: number, attempt: number, error: unknown): number {
+    if (error instanceof LlmError && error.retryAfterMs !== undefined) {
+      return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, error.retryAfterMs))
+    }
+    return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, baseMs) * 2 ** Math.max(0, attempt - 1))
   }
 
   private delay(ms: number, signal: AbortSignal): Promise<void> {

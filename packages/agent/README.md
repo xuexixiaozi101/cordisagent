@@ -10,9 +10,11 @@ typed events, so providers, tools, policy, and persistence are all replaceable.
 
 ## Status
 
-This is a working DeepSeek/OpenAI-compatible agent runtime, not a finished
-Pi-equivalent product. See [docs/COMPLETENESS.md](docs/COMPLETENESS.md) for the
-capability matrix, target-B acceptance checklist, and known gaps.
+This is a working DeepSeek/OpenAI-compatible agent runtime with a default
+coding prompt, `AGENTS.md` discovery, durably persisted branches, and
+overflow recovery. It is not a finished Pi-equivalent product. See
+[docs/COMPLETENESS.md](docs/COMPLETENESS.md) for the capability matrix,
+target-B acceptance checklist, and known gaps.
 
 ## Services
 
@@ -128,8 +130,9 @@ The UI lives in `packages/agent/examples/ui/` (`app.ts`, `terminal.ts`,
 
 Mount the services individually (`ctx.plugin(LlmService)`, …) or use
 `agentHarness` for a declarative/YAML composition. `agentHarness` mounts
-`CompactionService` too; mount the services on their own to opt out of
-summarization.
+`CompactionService` and the default `codingPrompt` too; mount the services on
+their own to opt out of summarization/prompt injection, or pass
+`codingPrompt: false`.
 
 ## Configuration files
 
@@ -144,7 +147,8 @@ summarization.
   "baseURL": "https://api.deepseek.com/v1",
   "contextWindow": 65536,
   "maxTokens": 8192,
-  "temperature": 0.7
+  "temperature": 0.7,
+  "requestTimeoutMs": 300000
 }
 ```
 
@@ -158,12 +162,26 @@ fallback):
 { "deepseek": "sk-...", "openai": "sk-..." }
 ```
 
-Key lookup order is exact provider name, then `*`, then `default`, then a lone
-credential. A single stored key therefore works even when its name does not
-match `model.json`'s `provider`.
+Key lookup order is exact provider name, then `*`, then `default`, then
+`DEEPSEEK_API_KEY` / `<PROVIDER>_API_KEY`, then a lone credential. A single
+stored key therefore works even when its name does not match `model.json`'s
+`provider`. `baseURL` falls back to `DEEPSEEK_BASE_URL` /
+`<PROVIDER>_BASE_URL`, then the built-in DeepSeek/OpenAI endpoint.
 
 Missing files fall back to inline plugin config, so tests and embedders need no
-disk. `ctx.settings.requireModel()` fails loudly when neither is configured.
+disk. `ctx.settings.requireModel()` and `ctx.agents.create()` validate context
+and output limits, failing loudly on nonsensical values.
+
+## Prompt and project context
+
+`agentHarness` / `mountHarness` mount `codingPrompt` by default. It contributes:
+
+- a coding preamble with read-before-edit and verification rules;
+- the working directory, platform, and Node version;
+- `AGENTS.md` files discovered from the git root down to the working directory.
+
+Set `codingPrompt: false` to opt out, or pass
+`codingPrompt: { cwd, contextFiles }` to control discovery.
 
 ## OpenAI-compatible adapter
 
@@ -247,16 +265,23 @@ and `llm/stream` are waterfalls that let plugins rewrite the request or stream.
 
 ## Reliability and context
 
-- **Retries** — a model call that fails before producing content is retried
-  (`maxRetries`, default 2) with linear backoff (`retryDelayMs`, default 250).
-  A call that already produced blocks is not retried.
+- **Retries** — transport failures, 429, 408/409/425, and 5xx responses are
+  retried with exponential backoff (`retryDelayMs`, default 250, capped at 30s)
+  and a provider `Retry-After` hint. Auth and validation 4xx responses are
+  terminal, and a call that already produced blocks is not retried.
+- **Timeouts** — each attempt has a per-request timeout (`requestTimeoutMs`,
+  default 300s; `0` disables it). The turn abort signal is combined with the
+  timeout, so cancellation still wins.
 - **Compaction** — when `CompactionService` is mounted, history that crosses
   `contextWindow - reserveTokens` is summarized by the model into a structured
   checkpoint (goal, progress, decisions, next steps, file lists). Recent history
   (about `keepRecentTokens`) is kept verbatim, and the checkpoint is appended as
   a durable `compaction` event, so `deriveMessages()` projects it on resume.
-  Compaction is iterative: the next summary updates the previous one. When the
-  service is absent, `buildRequest` trims oldest-first to fit
+  Compaction is iterative: the next summary updates the previous one. A length
+  stop or context-overflow error triggers one recovery pass: the failed
+  assistant attempt is omitted with a durable `context_edit`, history is
+  force-compacted, and the request is retried once. When the service is absent,
+  `buildRequest` trims oldest-first to fit
   `contextWindow - maxTokens - system`, never orphaning a tool result.
 - **Persistence & resume** — with `sessions.dir`, every event is appended to
   `<id>.jsonl`. `ctx.sessions.open(id)` replays it; pass the session to
@@ -266,7 +291,9 @@ and `llm/stream` are waterfalls that let plugins rewrite the request or stream.
 
 A session is an **append-only tree**, not a flat log. Every event has an `id`
 and a `parentId`, and the session tracks a `leafId`. Appending adds a child of
-the leaf; branching only moves the leaf pointer, so no history is ever deleted:
+the leaf. Branching appends a small `session/leaf` marker and moves the leaf, so
+no history is ever deleted and the branch survives a restart even before the
+next message:
 
 ```ts
 const result = await agent.branchFrom(nodeId)               // keep the node, continue from it
@@ -293,6 +320,8 @@ const full = await agent.branchFrom(nodeId, { summarize: true }) // branch + sum
   the deepest common ancestor, summarizes the abandoned entries with the model,
   and appends a `branch_summary` event at the new position. If the summarizer
   fails, the leaf still moves and `agent/branch-failed` is emitted.
+- `context_edit` entries are the only mechanism that removes an entry from the
+  model projection; they never delete the underlying session event.
 - Legacy linear JSONL logs (no `id`/`parentId`) are migrated lazily on load by
   chaining events in order, and the active leaf is the last persisted entry.
 
@@ -365,7 +394,7 @@ switching the chat session shuts it down.
   `ToolResult` to replace execution.
 - **Observe** — `session/event`, `agent/turn-start`, `agent/step-start`,
   `agent/assistant-stream`, `agent/tool-result`, `agent/compaction`,
-  `agent/branch`, and more.
+  `agent/context-edit`, `agent/overflow-recovery`, `agent/branch`, and more.
 - **Compaction policy** — mount `CompactionService` with
   `{ enabled, reserveTokens, keepRecentTokens, maxSummaryTokens, instructions, system }`,
   or listen for `agent/compaction` / `agent/compaction-failed`.
@@ -391,9 +420,6 @@ yarn test agent
 
 ## Not yet implemented
 
-- Overflow recovery and `context_edit`; the current compaction path is
-  threshold-triggered only, and a provider-side length stop ends the turn.
-- Request timeouts and provider-specific retry classification.
 - A headless JSON/RPC entry point; the bundled headless example prints text.
 - Streaming tool-result presentation and nested subagents.
 - Prompt caching and provider-specific request metadata.

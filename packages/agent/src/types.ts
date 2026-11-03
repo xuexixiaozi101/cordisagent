@@ -62,6 +62,10 @@ declare module 'cordis' {
     'agent/compaction'(agent: Agent, entry: CompactionEntry): void
     /** Automatic compaction failed; the turn continues under the fallback trim. */
     'agent/compaction-failed'(agent: Agent, error: unknown): void
+    /** A failed model attempt was omitted from future model context. */
+    'agent/context-edit'(agent: Agent, entry: ContextEditEntry): void
+    /** The agent recovered from a length stop or context-overflow error once. */
+    'agent/overflow-recovery'(agent: Agent, reason: 'length' | 'context'): void
     /** The active branch moved to a different point in the session tree. */
     'agent/branch'(agent: Agent, result: BranchResult): void
     /** A branch could not be summarized; the leaf moved without a summary. */
@@ -232,6 +236,18 @@ export interface CompactionEntry {
 }
 
 /**
+ * A durable omission of one earlier session entry. The raw history is kept;
+ * only the model projection drops the target. Used to remove a failed attempt
+ * before retrying after a context overflow or length stop.
+ */
+export interface ContextEditEntry {
+  /** Event id of the entry to omit from future model context. */
+  targetId: string
+  /** `null` means omit; reserved for content replacements in a later version. */
+  replacement: null
+}
+
+/**
  * A durable branch-navigation checkpoint. Appended when the leaf moves to a
  * different point in the session tree and the abandoned path was summarized.
  * `deriveMessages` projects it as one user message holding the summary.
@@ -304,6 +320,8 @@ export interface AgentOptions {
   maxRetries?: number
   /** Base backoff between retries in milliseconds. Default 250. */
   retryDelayMs?: number
+  /** Per-attempt request timeout in milliseconds; `0` disables it. Default 300000. */
+  requestTimeoutMs?: number
 }
 
 export interface CreateAgentOptions extends AgentOptions {

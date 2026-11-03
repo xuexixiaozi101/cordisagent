@@ -165,14 +165,17 @@ export class Session {
 
   /**
    * Move the leaf to an existing entry (`null` resets to before the first
-   * entry). The next {@link append} becomes a child of the new leaf, forming a
-   * branch; no existing entry is modified or deleted.
+   * entry) and persist the navigation as a `session/leaf` marker. The next
+   * {@link append} becomes a child of the new leaf, forming a branch; no
+   * existing entry is modified or deleted. A marker is ignored by projection,
+   * so a branch survives a restart even without a following message.
    */
   branch(targetId: string | null): void {
     if (targetId !== null && !this._byId.has(targetId)) {
       throw new Error(`session entry "${targetId}" not found`)
     }
     this._leafId = targetId
+    this.append('session/leaf', { targetId })
   }
 
   /**
@@ -221,10 +224,18 @@ export class Session {
     return this.messagesForEvents(this.buildContextPath(this.getBranch(fromId)))
   }
 
-  /** Convert a raw event list to model messages (branch/compaction aware). */
+  /** Convert a raw event list to model messages (branch/compaction/edit aware). */
   messagesForEvents(events: SessionEvent[]): Message[] {
+    const omitted = new Set<string>()
+    for (const event of events) {
+      if (event.type === 'context_edit' && event.data?.targetId) {
+        omitted.add(event.data.targetId as string)
+      }
+    }
+
     const messages: Message[] = []
     for (const event of events) {
+      if (omitted.has(event.id)) continue
       switch (event.type) {
         case 'user/message':
         case 'assistant/message':
@@ -269,11 +280,16 @@ export class Session {
     return context
   }
 
-  /** Usage from the latest assistant message on the active branch. */
+  /** Usage from the latest assistant message still visible on the active branch. */
   lastUsage(): TokenUsage | undefined {
     const path = this.getBranch()
+    const omitted = new Set<string>()
+    for (const event of path) {
+      if (event.type === 'context_edit' && event.data?.targetId) omitted.add(event.data.targetId as string)
+    }
     for (let i = path.length - 1; i >= 0; i--) {
       const event = path[i]
+      if (omitted.has(event.id)) continue
       if (event.type === 'assistant/message' && event.data?.usage) return event.data.usage as TokenUsage
     }
     return undefined
