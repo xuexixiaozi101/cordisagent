@@ -95,7 +95,7 @@ export class SessionPicker {
   private refilter(reset = true): void {
     const query = this.query.trim()
     this.filtered = query
-      ? fuzzyFilter(this.all, query, summary => [summary.title ?? '', summary.preview ?? '', summary.id])
+      ? fuzzyFilter(this.all, query, summary => [summary.name ?? '', summary.title ?? '', summary.preview ?? '', summary.id])
       : this.all
     if (reset) this.index = Math.max(0, Math.min(this.index, this.filtered.length - 1))
   }
@@ -217,7 +217,7 @@ export class SessionPicker {
       const selected = start + offset === this.index
       const current = summary.id === this.currentId
       const marker = current ? cyan('◆') : dim('○')
-      const titleText = clip(summary.title ?? summary.preview ?? '(empty)', listWidth - 4)
+      const titleText = clip(summary.name ?? summary.title ?? summary.preview ?? '(empty)', listWidth - 4)
       const meta = `${summary.id} · ${summary.messages} msg · ${summary.turns} turn${summary.turns === 1 ? '' : 's'} · ${formatAgo(summary.updatedAt)}`
       const first = `${marker} ${selected ? bold(titleText) : titleText}`
       listLines.push(selected ? inverse(padRight(truncateAnsi(first, listWidth), listWidth)) : padRight(first, listWidth))
@@ -252,7 +252,7 @@ export class SessionPicker {
   }
 }
 
-export type BranchAction = 'continue' | 'edit' | 'summary' | 'cancel'
+export type BranchAction = 'continue' | 'edit' | 'summary' | 'label' | 'cancel'
 
 /** Tree picker over the append-only session log. */
 export class BranchPicker {
@@ -298,6 +298,7 @@ export class BranchPicker {
     if (key.name === 'return' || key.name === 'enter') return 'continue'
     if (!key.ctrl && !key.meta && key.sequence === 's') return 'summary'
     if (!key.ctrl && !key.meta && key.sequence === 'e') return 'edit'
+    if (!key.ctrl && !key.meta && key.sequence === 'l') return 'label'
     return undefined
   }
 
@@ -329,7 +330,7 @@ export class BranchPicker {
     lines.push(dim(`${marker}${selected?.editable ? dim(' · 可编辑用户消息') : ''}`))
     return {
       lines: lines.slice(0, height),
-      hint: '↑/↓ 移动 · Enter 从此继续 · e 编辑该用户消息 · s 分支+摘要 · Esc 取消',
+      hint: '↑/↓ 移动 · Enter 继续 · e 编辑 · s 分支+摘要 · l 标签 · Esc 取消',
     }
   }
 }

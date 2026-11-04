@@ -11,8 +11,9 @@ typed events, so providers, tools, policy, and persistence are all replaceable.
 ## Status
 
 This is a working DeepSeek/OpenAI-compatible agent runtime with a default
-coding prompt, `AGENTS.md` discovery, durably persisted branches, and
-overflow recovery. It is not a finished Pi-equivalent product. See
+coding prompt, `AGENTS.md` discovery, durably persisted branches, overflow
+recovery, `@file` completion, prompt templates, and session export. It is not
+a finished Pi-equivalent product. See
 [docs/COMPLETENESS.md](docs/COMPLETENESS.md) for the capability matrix,
 target-B acceptance checklist, and known gaps.
 
@@ -61,8 +62,10 @@ node --import tsx packages/agent/examples/run.ts "What time is it?"
 node --import tsx packages/agent/examples/chat.ts
 # or from the repo root:
 yarn agent
-# commands: /tree /resume /new /clear /cancel /top /bottom /compact /status /tools /help /exit
-#           /team /team-tasks /team-message <n> /team-stop [name]
+# commands: /tree /resume /new /clear /cancel /top /bottom /compact /status /tools
+#           /name /export /label /help /exit /team /team-tasks
+#           /team-message <n> /team-stop [name]
+# type @path for fuzzy file completion
 # Ctrl-T opens the branch picker; Esc aborts the running turn
 ```
 
@@ -73,6 +76,8 @@ tool call/result gets a `⚙` box with elapsed time. The input line has:
 - **live slash completion** — typing `/` opens a fuzzy-filtered command palette
   with descriptions and usage; `Tab` completes, `Enter` runs (or fills required
   arguments), `↑`/`↓` select.
+- **`@file` completion** — typing `@` opens a fuzzy file picker rooted at cwd;
+  `Tab` inserts the relative path. The model reads it with the normal `read` tool.
 - **argument completion** — `/team-message` and `/team-stop` suggest teammate
   names from the active team.
 - **CJK-aware editing** — correct cursor movement over Chinese/emoji, word
@@ -183,6 +188,23 @@ and output limits, failing loudly on nonsensical values.
 Set `codingPrompt: false` to opt out, or pass
 `codingPrompt: { cwd, contextFiles }` to control discovery.
 
+## Prompt templates
+
+Markdown files in `./prompts/` become slash commands. A template may have
+frontmatter and shell-like arguments:
+
+```markdown
+---
+description: Review the staged diff
+argument-hint: "[focus]"
+---
+Review the staged changes with focus on ${1:-correctness}.
+```
+
+`/review security` expands to the template body. Supported placeholders:
+`$1`…`$9`, `$@`/`$ARGUMENTS`, `${1:-default}`, `${@:N}`, and `${@:N:L}`.
+Templates are loaded when the chat app starts; restart after editing them.
+
 ## OpenAI-compatible adapter
 
 `OpenAIAdapter` speaks the streaming chat-completions protocol and works with
@@ -218,6 +240,10 @@ await ctx.plugin(builtinTools, { cwd: process.cwd() })
 
 Relative paths resolve against `cwd`; every file tool also accepts a per-call
 `cwd` to override it (file-tool output is then relative to that directory).
+`write`/`edit` are serialized per resolved path by a `FileMutationQueue`, so
+concurrent tool calls cannot interleave a read-modify-write cycle in one process.
+On POSIX, `bash` runs in its own process group and timeout/abort kills the group;
+Windows uses `taskkill /T /F`.
 `grep`, `find`, and recursive `ls` skip `node_modules` and `.git`. Every tool
 rejects unknown parameters rather than ignoring them.
 `createBuiltinTools(config)` returns the definitions when you want to register
@@ -325,6 +351,19 @@ const full = await agent.branchFrom(nodeId, { summarize: true }) // branch + sum
 - Legacy linear JSONL logs (no `id`/`parentId`) are migrated lazily on load by
   chaining events in order, and the active leaf is the last persisted entry.
 
+## Session names, labels, and export
+
+- `/name <text>` sets a durable `session_info` entry; `/name` clears it. The
+  resume picker shows the name instead of the first user message.
+- `/label <node-id> [text]` sets a durable label on a tree node; an empty label
+  clears it. In the tree picker, press `l` to prefill the command for the
+  selected node.
+- `/export [path]` writes the active branch to Markdown, or to JSONL when the
+  path ends in `.jsonl`. Parent directories are created. The raw session log is
+  never modified.
+
+`name`/`label` are metadata: they are persisted but never enter model context.
+
 ## Teammate teams
 
 `TeamService` adds a **lead + workers** collaboration model (modeled on Pi's
@@ -420,10 +459,11 @@ yarn test agent
 
 ## Not yet implemented
 
-- A headless JSON/RPC entry point; the bundled headless example prints text.
+- A headless JSON/RPC entry point. This was evaluated and intentionally
+  deferred; the TUI is the supported interface for now.
 - Streaming tool-result presentation and nested subagents.
 - Prompt caching and provider-specific request metadata.
-- Session forking (copying one path into a new session file) and export.
-- Labels/bookmarks on tree nodes, and an editable tree view.
+- Session forking (copying one path into a new session file).
+- An editable tree view beyond labels.
 - Per-worker transcripts, git-worktree isolation, and team persistence across
   process restarts; teammate state currently lives in memory only.

@@ -441,6 +441,7 @@ function formatTime(timestamp: number): string {
  */
 export function buildTreeRows(session: Session): TreeRow[] {
   const path = session.getBranch()
+  const labels = session.labels()
   const active = new Set(path.map(event => event.id))
   let visibleLeafId: string | null = null
   for (let index = path.length - 1; index >= 0; index--) {
@@ -476,9 +477,10 @@ export function buildTreeRows(session: Session): TreeRow[] {
   const rows: TreeRow[] = []
   const walk = (node: VNode, prefix: string, isLast: boolean, continuation: boolean, isRoot: boolean): void => {
     const connector = isRoot || continuation ? '' : isLast ? '└─ ' : '├─ '
+    const preview = eventPreview(node.event)
     rows.push({
       id: node.event.id,
-      label: eventPreview(node.event),
+      label: labels.has(node.event.id) ? `🏷 ${labels.get(node.event.id)} · ${preview}` : preview,
       detail: formatTime(node.event.time),
       connector: prefix + connector,
       active: active.has(node.event.id),

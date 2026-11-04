@@ -295,6 +295,46 @@ export class Session {
     return undefined
   }
 
+  /** User-facing session name; the latest `session_info` entry wins. */
+  name(): string | undefined {
+    for (let i = this._events.length - 1; i >= 0; i--) {
+      const event = this._events[i]
+      if (event.type !== 'session_info') continue
+      const name = String(event.data?.name ?? '').trim()
+      return name || undefined
+    }
+    return undefined
+  }
+
+  /** Set or clear the session name; persisted as a durable event. */
+  setName(name: string | null): SessionEvent {
+    const normalized = name?.trim() ?? ''
+    if (normalized.length > 200) throw new Error('session name is too long (max 200 characters)')
+    return this.append('session_info', { name: normalized || null })
+  }
+
+  /** Labels attached to entries, latest label per target wins. */
+  labels(): Map<string, string> {
+    const labels = new Map<string, string>()
+    for (const event of this._events) {
+      if (event.type !== 'label') continue
+      const target = String(event.data?.targetId ?? '')
+      if (!target) continue
+      const label = String(event.data?.label ?? '').trim()
+      if (label) labels.set(target, label)
+      else labels.delete(target)
+    }
+    return labels
+  }
+
+  /** Set or clear a label on an existing entry, without moving the leaf. */
+  setLabel(targetId: string, label: string | null): SessionEvent {
+    if (!this._byId.has(targetId)) throw new Error(`session entry "${targetId}" not found`)
+    const normalized = label?.trim() ?? ''
+    if (normalized.length > 200) throw new Error('label is too long (max 200 characters)')
+    return this.append('label', { targetId, label: normalized || null })
+  }
+
   /** Summary of the latest compaction checkpoint on the active branch. */
   lastCompactionSummary(): string | undefined {
     const path = this.getBranch()

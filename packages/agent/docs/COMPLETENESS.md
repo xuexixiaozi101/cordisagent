@@ -19,25 +19,25 @@
 - Anthropic / Google / Bedrock / OAuth 登录；
 - 图片、PDF、多模态输入；
 - Pi 的完整 skills / MCP / codemode / theme / package 生态；
-- Pi 的 RPC/JSON/SDK 全接口矩阵（目标 B 只要求一个 headless 入口）。
+- Pi 的 RPC/JSON/SDK 全接口矩阵；headless JSON 暂不做，当前以 TUI 为主。
 
 ## 2. 当前基线
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | Agent loop | ✅ | 流式响应、工具循环、steering、取消、并行工具、重试 |
-| Session | ✅ | append-only JSONL、会话树、resume、删除 |
+| Session | ✅ | append-only JSONL、会话树、resume、删除、name/label/export |
 | Compaction | 🟡 | 阈值摘要 + overflow recovery + context_edit；文件清单仍不跨 checkpoint 累积 |
 | Tools | ✅ | 8 个基础工具、head/tail 截断、超限落盘、diff、未知参数拒绝 |
 | Provider | ✅ | DeepSeek/OpenAI-compatible；环境变量凭证、默认 baseURL、limits 校验 |
 | System prompt | ✅ | 默认 coding prompt + cwd/环境 + AGENTS.md 发现；可用 `codingPrompt:false` 关闭 |
-| TUI | 🟡 | 流式、树、resume、删除；无 @file、图片、模型选择、导出 |
-| Headless | 🟡 | 一次性 `run.ts` 打印文本；无 JSON event / RPC |
+| TUI | 🟡 | 流式、树、resume、@file、name/label/export；无图片、模型选择 |
+| Headless | ⏸️ | 明确暂不做 headless JSON/RPC，当前以 TUI 为主 |
 | Team | 🟡 | 任务板 + 消息路由；worker 在内存、共享 cwd、无 transcript 持久化 |
-| Safety | 🔴 | 无 trust/确认/沙箱；bash 超时只 kill 直接子进程 |
+| Safety | 🟡 | bash 已杀进程组、文件写有队列；仍无 trust/确认/沙箱 |
 | CI | 🟡 | 根 lint/build/test 已覆盖；本地通过，尚未 push 触发远端 CI |
 
-规模基线：23 个源码模块、约 6,300 行；116 个测试（agent 包），全仓 279 个测试。
+规模基线：26 个源码模块、约 6,700 行；127 个测试（agent 包），全仓 290 个测试。
 
 ## 3. 目标 B 验收清单
 
@@ -54,11 +54,11 @@
 
 ### P1 — 日常使用体验
 
-- [ ] `@file` 文件引用；至少一种 prompt template 或 skill 加载方式；
-- [ ] headless JSON event 入口，便于脚本/编辑器集成；
-- [ ] session export（JSONL 或 Markdown）；
-- [ ] bash 进程组清理 + 文件 mutation 队列；
-- [ ] 会话名称/标签；单模型下至少能在 `/status` 显示 profile 来源。
+- [x] `@file` 文件引用 + `prompts/*.md` 模板；
+- [x] session export（JSONL / Markdown）；
+- [x] bash 进程组清理 + 文件 mutation 队列；
+- [x] 会话名称/标签；`/status` 显示 profile/key/baseURL 来源；
+- [x] headless JSON 评估后明确暂不做（TUI 已覆盖当前使用方式）。
 
 ### P2 — 差异化与硬化
 
@@ -70,15 +70,15 @@
 ## 4. 已知风险（仍未修）
 
 - compaction 的 `readFiles` / `modifiedFiles` 只从本次被压缩消息提取，不合并上一次 checkpoint。
-- `bash` 超时/取消只 kill 直接子进程，不杀进程组；后台子进程可能残留。
+- 文件 mutation 队列只保护单进程；跨进程同时写同一文件仍可能覆盖。
 - team worker 共享同一个 cwd，没有 worktree 隔离；team 状态只在内存。
 - `summaries()` 每次扫描全部 JSONL；没有 session header/version/lock。
 
 ## 5. 基线命令
 
 ```sh
-yarn test agent        # 116 passed
-yarn test              # 279 passed in the whole workspace
+yarn test agent        # 127 passed
+yarn test              # 290 passed in the whole workspace
 yarn build agent       # esbuild + tsc
 yarn lint              # scans packages
 npx tsc --noEmit -p packages/agent

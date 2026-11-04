@@ -94,7 +94,7 @@ describe('chat app', () => {
     type(app, '/')
     expect(term.frame).toContain('commands')
     expect(term.frame).toContain('/resume')
-    expect(term.frame).toContain('/team-message')
+    expect(term.frame).toContain('/name')
 
     type(app, 'he')
     expect(term.frame).toContain('/help')
@@ -105,6 +105,25 @@ describe('chat app', () => {
     const plain = term.frame.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
     expect(plain).toContain('❯ /help ')
     expect(term.frame).not.toContain('commands 1')
+    app.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('opens @file completion and inserts a path', async () => {
+    const ctx = new Context()
+    await mountServices(ctx)
+    const agent = ctx.agents.create({ provider: 'mock', model: 'mock' })
+    const term = new FakeTerminal()
+    const app = new ChatApp(ctx, term as unknown as Terminal, agent)
+    app.start()
+
+    type(app, '@packages/agent/src/ag')
+    expect(term.frame).toContain('files')
+    expect(term.frame).toContain('agent.ts')
+
+    app.handleKey({ sequence: '\t', name: 'tab' })
+    const plain = term.frame.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    expect(plain).toContain('@packages/agent/src/agent.ts ')
     app.dispose()
     await ctx.fiber.dispose()
   })

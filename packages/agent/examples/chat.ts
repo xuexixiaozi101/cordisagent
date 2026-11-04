@@ -7,6 +7,7 @@
  * autocomplete, resume picker with history preview, session tree). When piped
  * it falls back to a plain REPL that prints the restored history first.
  */
+import { join } from 'node:path'
 import { stdin as input, stdout as output } from 'node:process'
 import { createInterface } from 'node:readline/promises'
 import { Context } from 'cordis'
@@ -14,11 +15,14 @@ import {
   type Agent,
   builtinTools,
   estimateContextTokens,
+  expandPromptTemplate,
+  loadPromptTemplates,
   mountHarness,
   OpenAIAdapterPlugin,
   type Session,
   TeamService,
   USER_NAME,
+  writeSessionExport,
 } from '../src/index.ts'
 import { clip, dim, formatTokens } from './ui/ansi.ts'
 import { COMMANDS, findCommand } from './ui/commands.ts'
@@ -35,6 +39,7 @@ const dir = import.meta.dirname
 const args = process.argv.slice(2)
 const helpRequested = args.includes('--help') || args.includes('-h')
 const initialSessionId = args.find(argument => !argument.startsWith('-')) || 'cli'
+const templates = loadPromptTemplates(join(process.cwd(), 'prompts'))
 
 if (helpRequested) {
   output.write([
@@ -148,6 +153,12 @@ async function runPlainCommand(text: string): Promise<boolean> {
   const rest = (match?.[2] ?? '').trim()
   const command = findCommand(token)
   if (!command) {
+    const template = templates.find(item => item.name === token.replace(/^\//, ''))
+    if (template) {
+      agent.send(expandPromptTemplate(template, rest))
+      await agent.whenIdle()
+      return false
+    }
     printLine(`未知命令：${token}（输入 /help 查看命令）`)
     return false
   }
@@ -157,9 +168,13 @@ async function runPlainCommand(text: string): Promise<boolean> {
       return false
     case 'status': {
       const stats = sessionStats(agent.session)
+      const settings = ctx.get('settings')
+      const provider = agent.options.provider ?? settings?.model.provider ?? ''
       printLine([
-        `session   ${agent.id}`,
+        `session   ${agent.id}${agent.session.name() ? ` · ${agent.session.name()}` : ''}`,
         `model     ${agent.options.provider ?? '?'} / ${agent.options.model ?? '?'}`,
+        ...settings ? [`profile   ${settings.loaded ? 'file/inline' : 'none'}`
+          + ` · key ${settings.keySource(provider)} · base ${settings.baseURLSource(provider)}`] : [],
         `events    ${stats.events} total · ${stats.branchEvents} active branch`,
         `messages  ${stats.messages} · ${stats.turns} turns`,
         `store     ${ctx.sessions.store?.dir ?? 'memory only'}`,
@@ -231,6 +246,33 @@ async function runPlainCommand(text: string): Promise<boolean> {
       }
       await team.shutdown(rest && rest !== 'all' ? rest : undefined)
       printLine(rest && rest !== 'all' ? `已停止 ${rest}` : '已停止团队')
+      return false
+    }
+    case 'name':
+      agent.session.setName(rest || null)
+      printLine(rest ? `会话名称：${rest}` : '已清除会话名称')
+      return false
+    case 'export': {
+      const path = rest || join(process.cwd(), `${agent.id}.md`)
+      try {
+        printLine(`已导出：${writeSessionExport(agent.session, path)}`)
+      } catch (error) {
+        printLine(`导出失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+      return false
+    }
+    case 'label': {
+      const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(rest)
+      if (!match) {
+        printLine('用法：/label <node-id> [text]')
+        return false
+      }
+      try {
+        agent.session.setLabel(match[1], (match[2] ?? '').trim() || null)
+        printLine(match[2] ? '标签已保存' : '标签已清除')
+      } catch (error) {
+        printLine(`标签失败：${error instanceof Error ? error.message : String(error)}`)
+      }
       return false
     }
     case 'compact': {

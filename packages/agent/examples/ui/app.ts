@@ -9,13 +9,18 @@
  * @module examples/ui/app
  */
 
+import { join } from 'node:path'
 import type { Context } from 'cordis'
 import {
   type Agent,
   type BranchResult,
   estimateContextTokens,
+  expandPromptTemplate,
+  loadPromptTemplates,
+  type PromptTemplate,
   type TeamService,
   USER_NAME,
+  writeSessionExport,
 } from '../../src/index.ts'
 import {
   bold,
@@ -38,8 +43,11 @@ import {
   type CompletionState,
   findCommand,
   moveMenu,
+  type SlashCommand,
+  templateCommands,
 } from './commands.ts'
 import { Editor } from './editor.ts'
+import { fileCompletionState, scanFiles } from './files.ts'
 import { BranchPicker, SessionPicker } from './picker.ts'
 import {
   buildTranscript,
@@ -71,6 +79,8 @@ export class ChatApp {
   private agent: Agent
   private mode: Mode = 'chat'
   private readonly editor = new Editor()
+  private readonly templates: PromptTemplate[] = loadPromptTemplates(join(process.cwd(), 'prompts'))
+  private readonly files = scanFiles(process.cwd())
   private menu?: CompletionState
   private resumePicker?: SessionPicker
   private branchPicker?: BranchPicker
@@ -536,6 +546,19 @@ export class ChatApp {
     }
     const row = picker.selected()
     if (!row) return
+    if (action === 'label') {
+      this.closePicker()
+      if (!row.id) {
+        this.notify('根节点不能加标签', 'warn')
+        this.render()
+        return
+      }
+      this.editor.setValue(`/label ${row.id} `)
+      this.refreshMenu()
+      this.notify('输入标签后 Enter 保存；留空清除', 'accent')
+      this.render()
+      return
+    }
     this.closePicker()
     this.doBranch(row.id, action).catch(error => this.notify(`分支失败：${errorMessage(error)}`, 'error'))
   }
@@ -550,9 +573,14 @@ export class ChatApp {
 
   // --- slash menu -----------------------------------------------------------
 
+  private get allCommands(): SlashCommand[] {
+    return [...COMMANDS, ...templateCommands(this.templates)]
+  }
+
   private refreshMenu(): void {
     const previous = this.menu
-    const next = completionState(this.ctx, this.editor.text, this.editor.cursor)
+    const next = completionState(this.ctx, this.editor.text, this.editor.cursor, this.allCommands)
+      ?? fileCompletionState(this.editor.text, this.editor.cursor, this.files)
     if (previous && next && previous.phase === next.phase && previous.start === next.start && previous.query === next.query) {
       next.index = Math.min(previous.index, Math.max(0, next.items.length - 1))
     }
@@ -600,6 +628,10 @@ export class ChatApp {
       this.runCommand(text).catch(error => this.notify(`命令失败：${errorMessage(error)}`, 'error'))
       return
     }
+    this.sendPrompt(text)
+  }
+
+  private sendPrompt(text: string): void {
     this.setBusy('thinking')
     this.agent.send(text)
     this.render()
@@ -611,7 +643,7 @@ export class ChatApp {
     const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(text)
     const token = match?.[1] ?? text
     const args = (match?.[2] ?? '').trim()
-    const command = findCommand(token)
+    const command = findCommand(token, this.allCommands)
     if (!command) {
       this.notify(`未知命令：${token}（输入 / 查看命令）`, 'warn')
       this.render()
@@ -657,6 +689,17 @@ export class ChatApp {
       case 'compact':
         await this.compact()
         break
+      case 'name':
+        this.agent.session.setName(args || null)
+        this.notify(args ? `会话名称：${args}` : '已清除会话名称', 'success')
+        this.render()
+        break
+      case 'label':
+        this.setLabel(args)
+        break
+      case 'export':
+        this.exportSession(args)
+        break
       case 'tools':
         this.pushInfo(this.toolsReport())
         break
@@ -677,6 +720,35 @@ export class ChatApp {
         this.exit()
         break
     }
+    const template = this.templates.find(item => item.name === command.name)
+    if (template) this.sendPrompt(expandPromptTemplate(template, args))
+  }
+
+  private setLabel(args: string): void {
+    const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(args)
+    if (!match) {
+      this.notify('用法：/label <node-id> [text]', 'warn')
+      this.render()
+      return
+    }
+    try {
+      this.agent.session.setLabel(match[1], (match[2] ?? '').trim() || null)
+      this.notify(match[2] ? '标签已保存' : '标签已清除', 'success')
+    } catch (error) {
+      this.notify(`标签失败：${errorMessage(error)}`, 'error')
+    }
+    this.render()
+  }
+
+  private exportSession(args: string): void {
+    const path = args || join(process.cwd(), `${this.agent.id}.md`)
+    try {
+      const written = writeSessionExport(this.agent.session, path)
+      this.notify(`已导出：${written}`, 'success')
+    } catch (error) {
+      this.notify(`导出失败：${errorMessage(error)}`, 'error')
+    }
+    this.render()
   }
 
   private pushInfo(text: string, tone: Tone = 'dim'): void {
@@ -690,9 +762,13 @@ export class ChatApp {
     const agent = this.agent
     const stats = sessionStats(agent.session)
     const usage = formatUsage(stats.usage)
+    const settings = this.ctx.get('settings')
+    const provider = agent.options.provider ?? settings?.model.provider ?? ''
     const lines = [
-      `session   ${agent.id}`,
+      `session   ${agent.id}${agent.session.name() ? ` · ${agent.session.name()}` : ''}`,
       `model     ${agent.options.provider ?? '?'} / ${agent.options.model ?? '?'}`,
+      ...settings ? [`profile   ${settings.loaded ? 'file/inline' : 'none'}`
+        + ` · key ${settings.keySource(provider)} · base ${settings.baseURLSource(provider)}`] : [],
       `context   ${agent.options.contextWindow ? formatTokens(agent.options.contextWindow) : '?'} window`
         + (agent.options.maxTokens ? ` · max ${formatTokens(agent.options.maxTokens)} output` : ''),
       `events    ${stats.events} total · ${stats.branchEvents} on active branch`,
@@ -1090,7 +1166,7 @@ export class ChatApp {
     const lines: string[] = []
     const visible = Math.min(this.menuLimit(), menu.items.length)
     const offset = Math.max(0, Math.min(menu.index - Math.floor(visible / 2), menu.items.length - visible))
-    const label = menu.phase === 'command' ? 'commands' : 'arguments'
+    const label = menu.phase === 'command' ? 'commands' : menu.phase === 'file' ? 'files' : 'arguments'
     lines.push(dim(`  ${label} ${menu.items.length}${offset > 0 ? ` · ${offset}↑` : ''}`))
     const labelWidth = Math.max(10, Math.min(18, width - 5))
     for (let row = offset; row < offset + visible; row++) {
@@ -1170,7 +1246,8 @@ export class ChatApp {
     )
     const keyLines = [
       ['Enter', '发送；菜单打开时执行选中的命令'],
-      ['Tab', '补全命令或参数'],
+      ['Tab', '补全命令、参数或文件'],
+      ['@', '文件补全，插入相对路径'],
       ['↑ / ↓', '输入历史；菜单打开时选择候选项'],
       ['Alt+Enter', '输入换行'],
       ['Esc', '关闭菜单 / 中止当前 turn'],

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -215,6 +215,22 @@ describe('builtin tools', () => {
     expect(full.startsWith('1\n2\n')).toBe(true)
     expect(full.trimEnd().endsWith('100')).toBe(true)
     rmSync(path, { force: true })
+    await ctx.fiber.dispose()
+  })
+
+  it('times out and kills the whole process group', async () => {
+    if (process.platform === 'win32') return
+    const dir = tempDir()
+    const marker = join(dir, 'late.txt')
+    const ctx = await setup(dir)
+
+    const result = await call(ctx, 'bash', {
+      command: `sh -c 'sleep 0.6; echo late > "${marker}"' & wait`,
+      timeout: 60,
+    })
+    expect(result.content).toContain('timedOut: after 60ms')
+    await new Promise(resolve => setTimeout(resolve, 900))
+    expect(existsSync(marker)).toBe(false)
     await ctx.fiber.dispose()
   })
 

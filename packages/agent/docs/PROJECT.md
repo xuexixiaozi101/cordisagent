@@ -157,13 +157,13 @@ diff，`bash` 流式输出进有界缓冲并分离 stdout/stderr/exitCode。
 
 | 指标 | 数值 |
 |---|---|
-| 源码规模 | 23 个 TS 模块，约 **6,300** 行 |
+| 源码规模 | 26 个 TS 模块，约 **6,700** 行 |
 | 内置服务 | 8 个（LLM/工具/设置/提示词/会话/压缩/团队/Agent） |
 | 内置工具 | 8 个 |
 | 会话事件类型 | turn/step/user/assistant/tool/compaction/branch_summary 等 |
 | 扩展点 | 2 个 waterfall + 1 个 serial + 10+ emit 事件 |
-| 单元测试 | **116** 个用例，约 2,700 行，覆盖分支/压缩/团队/工具/可靠性/边界 |
-| 示例代码 | 约 3,700 行（含 3,300+ 行全屏 TUI） |
+| 单元测试 | **127** 个用例，约 2,950 行，覆盖分支/压缩/团队/工具/可靠性/导出/边界 |
+| 示例代码 | 约 3,900 行（含 3,500+ 行全屏 TUI） |
 | 团队规模上限 | 8 workers / 30 rounds / 200 messages / 128 tasks |
 
 ---
@@ -173,7 +173,7 @@ diff，`bash` 流式输出进有界缓冲并分离 stdout/stderr/exitCode。
 **Cordis Agent —— 插件化 LLM 智能体运行时**（个人项目 / 基于 Cordis 4 + TypeScript）
 
 - 在 **Cordis**（DeepSeek Harness 同款可组合元框架）之上，借鉴 **Pi** 的极简
-  上下文管理思想，从零实现可组合、可恢复的 Agent 运行时，源码约 6,300 行、116 个
+  上下文管理思想，从零实现可组合、可恢复的 Agent 运行时，源码约 6,700 行、127 个
   单测。
 - 设计 **append-only 会话树**：以 `id/parentId` 组织对话，支持从任意节点
   `continue`/`edit`/`summarize` 分支，`deriveMessages()` 从日志投影模型视图，

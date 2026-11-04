@@ -10,6 +10,7 @@
  */
 
 import type { Context } from 'cordis'
+import type { PromptTemplate } from '../../src/index.ts'
 import { fuzzyFilter, rankCommands } from './fuzzy.ts'
 
 /** One slash command shown in the palette. */
@@ -79,6 +80,23 @@ export const COMMANDS: SlashCommand[] = [
     description: '手动压缩历史（生成摘要 checkpoint）',
   },
   {
+    name: 'name',
+    description: '设置或清除当前会话名称',
+    usage: '/name [text]',
+  },
+  {
+    name: 'export',
+    description: '导出当前分支（按扩展名选择 .md/.jsonl）',
+    usage: '/export [path]',
+    takesArgs: true,
+  },
+  {
+    name: 'label',
+    description: '给会话树节点加标签（留空清除）',
+    usage: '/label <id> [text]',
+    takesArgs: true,
+  },
+  {
     name: 'tools',
     description: '列出当前注册的工具',
   },
@@ -125,13 +143,13 @@ export interface CompletionItem {
   description?: string
   /** Extra hint, typically the usage arguments. */
   hint?: string
-  phase: 'command' | 'argument'
+  phase: 'command' | 'argument' | 'file'
   command?: SlashCommand
 }
 
 /** Open completion menu state. */
 export interface CompletionState {
-  phase: 'command' | 'argument'
+  phase: 'command' | 'argument' | 'file'
   /** Token being replaced (code-unit range in the input text). */
   start: number
   end: number
@@ -142,9 +160,19 @@ export interface CompletionState {
 }
 
 /** Resolve a command by name with or without the leading slash, or by alias. */
-export function findCommand(token: string): SlashCommand | undefined {
+export function findCommand(token: string, commands: SlashCommand[] = COMMANDS): SlashCommand | undefined {
   const name = token.replace(/^\//, '')
-  return COMMANDS.find(command => command.name === name || command.aliases?.includes(name))
+  return commands.find(command => command.name === name || command.aliases?.includes(name))
+}
+
+/** Map prompt templates to slash-command descriptors. */
+export function templateCommands(templates: PromptTemplate[]): SlashCommand[] {
+  return templates.map(template => ({
+    name: template.name,
+    description: template.description,
+    ...template.argumentHint ? { usage: `/${template.name} ${template.argumentHint}` } : {},
+    takesArgs: Boolean(template.argumentHint),
+  }))
 }
 
 export { rankCommands }
@@ -169,6 +197,7 @@ export function completionState(
   ctx: Context,
   text: string,
   cursor = text.length,
+  commands: SlashCommand[] = COMMANDS,
 ): CompletionState | undefined {
   if (cursor !== text.length) return undefined
   if (!text.startsWith('/')) return undefined
@@ -176,7 +205,7 @@ export function completionState(
   const firstSpace = text.search(/\s/)
   if (firstSpace === -1) {
     const query = text.slice(1)
-    const ranked = rankCommands(COMMANDS, query)
+    const ranked = rankCommands(commands, query)
     if (ranked.length === 0) return undefined
     return {
       phase: 'command',
@@ -188,7 +217,7 @@ export function completionState(
     }
   }
 
-  const command = findCommand(text.slice(1, firstSpace))
+  const command = findCommand(text.slice(1, firstSpace), commands)
   if (!command?.completeArgs) return undefined
 
   const rest = text.slice(firstSpace + 1)
@@ -223,7 +252,7 @@ export function applyCompletion(
   const before = text.slice(0, state.start)
   const after = text.slice(state.end)
   let insert = item.value
-  if (state.phase === 'argument' && !insert.endsWith(' ')) insert += ' '
+  if ((state.phase === 'argument' || state.phase === 'file') && !insert.endsWith(' ')) insert += ' '
   const next = before + insert + after
   return { text: next, cursor: before.length + insert.length }
 }

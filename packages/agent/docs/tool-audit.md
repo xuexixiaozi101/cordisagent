@@ -1,4 +1,4 @@
-# 工具审计（Phase 0）
+# 工具审计（P1 后）
 
 > 对应当前源码与测试基线。旧版本中“env/stdin/cwd 被忽略、未知参数静默忽略、
 > write 覆盖无 diff”的结论已经过期。
@@ -19,9 +19,10 @@
 
 - `read` 没有图片/PDF 支持；二进制文件直接报错。目标 B 使用 DeepSeek 文本模型，
   暂不阻塞，但不适合多模态场景。
-- `bash` 只 kill 直接子进程，没有杀整个进程组；后台进程可能残留。
-- `bash` 超时后没有在结果文本里明确写 “timed out”，只能从 `(signal SIGKILL)` 推断。
-- 没有文件 mutation 队列/锁；多个 agent 或进程同时 edit/write 同一文件有覆盖风险。
+- `bash` 超时/取消现在会杀整个进程组（Windows 用 taskkill /T），并在结果里写
+  `timedOut: after Nms`；跨平台极端场景仍建议人工确认。
+- `write`/`edit` 现在有单进程内的 `FileMutationQueue`，按 resolved path 串行；
+  跨进程同时写同一文件仍可能覆盖。
 - `grep` 使用 JavaScript 正则逐行扫描，不是 ripgrep；大仓库性能会明显更差。
 - 只忽略 `node_modules` / `.git`，没有解析 `.gitignore`。
 - 没有 MCP、codemode、tool_search 或用户自定义工具的加载机制；目前依赖

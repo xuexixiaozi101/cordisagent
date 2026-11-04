@@ -91,7 +91,9 @@ describe('settings', () => {
       env: { DEEPSEEK_API_KEY: 'sk-env' },
     })
     expect(ctx.settings.apiKey('deepseek')).toBe('sk-env')
+    expect(ctx.settings.keySource('deepseek')).toBe('env:DEEPSEEK_API_KEY')
     expect(ctx.settings.baseURL('deepseek')).toBe('https://api.deepseek.com/v1')
+    expect(ctx.settings.baseURLSource('deepseek')).toBe('default')
     await ctx.fiber.dispose()
 
     const proxy = new Context()
@@ -101,6 +103,7 @@ describe('settings', () => {
       env: { DEEPSEEK_API_KEY: 'sk-env', DEEPSEEK_BASE_URL: 'https://proxy.test/v1' },
     })
     expect(proxy.settings.baseURL('deepseek')).toBe('https://proxy.test/v1')
+    expect(proxy.settings.baseURLSource('deepseek')).toBe('env:DEEPSEEK_BASE_URL')
     await proxy.fiber.dispose()
   })
 
@@ -113,6 +116,7 @@ describe('settings', () => {
       env: { DEEPSEEK_API_KEY: 'sk-env' },
     })
     expect(ctx.settings.apiKey('deepseek')).toBe('sk-file')
+    expect(ctx.settings.keySource('deepseek')).toBe('auth')
     await ctx.fiber.dispose()
   })
 

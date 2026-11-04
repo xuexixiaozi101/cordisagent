@@ -21,7 +21,9 @@ export interface SessionSummary {
   turns: number
   /** Number of model-visible user/assistant/tool messages. */
   messages: number
-  /** First user message text, the best human-readable label. */
+  /** User-facing session name, when explicitly set. */
+  name?: string
+  /** Session name or first user message text, the best human-readable label. */
   title?: string
   /** Latest user/assistant text. */
   preview?: string
@@ -70,6 +72,13 @@ function activeBranch(events: SessionEvent[]): SessionEvent[] {
  */
 export function summarizeSession(id: string, events: SessionEvent[]): SessionSummary {
   const branch = activeBranch(events)
+  let name: string | undefined
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]
+    if (event.type !== 'session_info') continue
+    name = String(event.data?.name ?? '').trim() || undefined
+    break
+  }
   let turns = 0
   let messages = 0
   let title: string | undefined
@@ -99,12 +108,14 @@ export function summarizeSession(id: string, events: SessionEvent[]): SessionSum
         break
     }
   }
+  if (name) title = name
   return {
     id,
     createdAt: branch[0]?.time ?? events[0]?.time ?? 0,
     updatedAt: events.at(-1)?.time ?? 0,
     turns,
     messages,
+    ...name === undefined ? {} : { name },
     ...title === undefined ? {} : { title },
     ...preview === undefined ? {} : { preview },
   }

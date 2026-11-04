@@ -10,10 +10,11 @@
  * @module @cordisjs/plugin-agent/builtin-tools
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from 'cordis'
+import { FileMutationQueue } from './file-mutation-queue.ts'
 import { OutputAccumulator, type OutputSnapshot } from './output-accumulator.ts'
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHead } from './truncate.ts'
 import type { ToolDefinition, ToolResult } from './types.ts'
@@ -93,13 +94,14 @@ export function createBuiltinTools(config: BuiltinToolsConfig = {}): ToolDefinit
   const bashTimeoutMs = config.bashTimeoutMs ?? DEFAULT_BASH_TIMEOUT_MS
   const bashMaxOutputBytes = config.bashMaxOutputBytes ?? config.bashMaxBuffer ?? DEFAULT_MAX_BYTES
   const bashMaxOutputLines = config.bashMaxOutputLines ?? DEFAULT_MAX_LINES
+  const mutations = new FileMutationQueue()
 
   return [
     timeTool(),
     readTool(cwd, maxReadBytes, maxReadLines, maxReadFileBytes),
     bashTool(cwd, bashTimeoutMs, bashMaxOutputBytes, bashMaxOutputLines),
-    editTool(cwd),
-    writeTool(cwd),
+    editTool(cwd, mutations),
+    writeTool(cwd, mutations),
     grepTool(cwd, ignoredDirs),
     findTool(cwd, ignoredDirs),
     lsTool(cwd, ignoredDirs),
@@ -259,6 +261,7 @@ function bashTool(cwd: string, defaultTimeout: number, maxOutputBytes: number, m
       stderr.finish()
 
       const lines = [`exitCode: ${result.code === null ? 'null' : result.code}${result.signal ? ` (signal ${result.signal})` : ''}`]
+      if (result.timedOut) lines.push(`timedOut: after ${timeout}ms`)
       const out = renderStream('stdout', stdout.snapshot({ persistIfTruncated: true }))
       const err = renderStream('stderr', stderr.snapshot({ persistIfTruncated: true }))
       if (out) lines.push(out)
@@ -284,7 +287,7 @@ function renderStream(label: string, snapshot: OutputSnapshot): string {
   return `${label}:\n${text}\n\n[Showing lines ${startLine}-${endLine} of ${truncation.totalLines}${limit}${where}]`
 }
 
-function editTool(cwd: string): ToolDefinition {
+function editTool(cwd: string, mutations: FileMutationQueue): ToolDefinition {
   return {
     name: 'edit',
     description: 'Replace text in a file and return a diff. Exact text requires a unique match unless replaceAll; regex is supported.',
@@ -317,70 +320,72 @@ function editTool(cwd: string): ToolDefinition {
       if (!useRegex && oldText === newText) return failure('oldText and newText are identical')
 
       const file = resolvePath(resolveBase(cwd, input), path)
-      let text: string
-      try {
-        text = await fs.readFile(file, 'utf8')
-      } catch (error) {
-        return failure(`cannot read "${path}": ${message(error)}`)
-      }
-
-      let updated: string
-      let changes: { index: number; before: string; after: string }[]
-
-      if (useRegex) {
-        let matcher: RegExp
+      return mutations.run(file, async () => {
+        let text: string
         try {
-          matcher = new RegExp(oldText, replaceAll ? 'g' : '')
+          text = await fs.readFile(file, 'utf8')
         } catch (error) {
-          return failure(`invalid pattern: ${message(error)}`)
+          return failure(`cannot read "${path}": ${message(error)}`)
         }
-        const found = [...text.matchAll(new RegExp(oldText, 'g'))]
-        if (found.length === 0) return failure(`pattern "${oldText}" matched 0 times in ${path}`)
-        if (found.length > 1 && !replaceAll) {
-          return failure(`pattern "${oldText}" matched ${found.length} times in ${path}; set replaceAll or make it more specific`)
-        }
-        updated = text.replace(matcher, newText)
-        changes = found.map(match => ({
-          index: match.index ?? 0,
-          before: match[0],
-          after: expandReplacement(match, newText),
-        }))
-      } else {
-        const count = occurrences(text, oldText)
-        if (count === 0) return failure(`oldText was not found in ${path} (0 matches)`)
-        if (count > 1 && !replaceAll) {
-          return failure(`oldText occurs ${count} times in ${path}; provide unique text or set replaceAll`)
-        }
-        updated = replaceAll
-          ? text.split(oldText).join(newText)
-          : text.slice(0, text.indexOf(oldText)) + newText + text.slice(text.indexOf(oldText) + oldText.length)
 
-        changes = []
-        let from = 0
-        while (true) {
-          const index = text.indexOf(oldText, from)
-          if (index === -1) break
-          changes.push({ index, before: oldText, after: newText })
-          from = index + oldText.length
-          if (!replaceAll) break
+        let updated: string
+        let changes: { index: number; before: string; after: string }[]
+
+        if (useRegex) {
+          let matcher: RegExp
+          try {
+            matcher = new RegExp(oldText, replaceAll ? 'g' : '')
+          } catch (error) {
+            return failure(`invalid pattern: ${message(error)}`)
+          }
+          const found = [...text.matchAll(new RegExp(oldText, 'g'))]
+          if (found.length === 0) return failure(`pattern "${oldText}" matched 0 times in ${path}`)
+          if (found.length > 1 && !replaceAll) {
+            return failure(`pattern "${oldText}" matched ${found.length} times in ${path}; set replaceAll or make it more specific`)
+          }
+          updated = text.replace(matcher, newText)
+          changes = found.map(match => ({
+            index: match.index ?? 0,
+            before: match[0],
+            after: expandReplacement(match, newText),
+          }))
+        } else {
+          const count = occurrences(text, oldText)
+          if (count === 0) return failure(`oldText was not found in ${path} (0 matches)`)
+          if (count > 1 && !replaceAll) {
+            return failure(`oldText occurs ${count} times in ${path}; provide unique text or set replaceAll`)
+          }
+          updated = replaceAll
+            ? text.split(oldText).join(newText)
+            : text.slice(0, text.indexOf(oldText)) + newText + text.slice(text.indexOf(oldText) + oldText.length)
+
+          changes = []
+          let from = 0
+          while (true) {
+            const index = text.indexOf(oldText, from)
+            if (index === -1) break
+            changes.push({ index, before: oldText, after: newText })
+            from = index + oldText.length
+            if (!replaceAll) break
+          }
         }
-      }
 
-      try {
-        await fs.writeFile(file, updated, 'utf8')
-      } catch (error) {
-        return failure(`cannot write "${path}": ${message(error)}`)
-      }
+        try {
+          await fs.writeFile(file, updated, 'utf8')
+        } catch (error) {
+          return failure(`cannot write "${path}": ${message(error)}`)
+        }
 
-      const count = changes.length
-      const header = `Replaced ${count} occurrence(s) in ${path}`
-      const diff = buildDiff(text, changes)
-      return { content: diff.length > 0 ? `${header}\n\n${diff}` : header }
+        const count = changes.length
+        const header = `Replaced ${count} occurrence(s) in ${path}`
+        const diff = buildDiff(text, changes)
+        return { content: diff.length > 0 ? `${header}\n\n${diff}` : header }
+      })
     },
   }
 }
 
-function writeTool(cwd: string): ToolDefinition {
+function writeTool(cwd: string, mutations: FileMutationQueue): ToolDefinition {
   return {
     name: 'write',
     description: 'Write a UTF-8 file. Modes: overwrite (default) or append; optionally refuse existing files or keep a backup.',
@@ -414,32 +419,34 @@ function writeTool(cwd: string): ToolDefinition {
       const createOnly = input.createOnly === true
       const backup = input.backup === true
       const file = resolvePath(resolveBase(cwd, input), path)
-      const exists = await fileExists(file)
-      if (createOnly && exists) return failure(`"${path}" already exists`)
+      return mutations.run(file, async () => {
+        const exists = await fileExists(file)
+        if (createOnly && exists) return failure(`"${path}" already exists`)
 
-      let previous = ''
-      if (exists) {
-        try {
-          previous = await fs.readFile(file, 'utf8')
-        } catch (error) {
-          return failure(`cannot read "${path}": ${message(error)}`)
+        let previous = ''
+        if (exists) {
+          try {
+            previous = await fs.readFile(file, 'utf8')
+          } catch (error) {
+            return failure(`cannot read "${path}": ${message(error)}`)
+          }
         }
-      }
 
-      try {
-        await fs.mkdir(dirname(file), { recursive: true })
-        if (backup && exists) await fs.copyFile(file, `${file}.bak`)
-        if (mode === 'append') await fs.appendFile(file, content, 'utf8')
-        else await fs.writeFile(file, content, 'utf8')
-      } catch (error) {
-        return failure(`cannot write "${path}": ${message(error)}`)
-      }
+        try {
+          await fs.mkdir(dirname(file), { recursive: true })
+          if (backup && exists) await fs.copyFile(file, `${file}.bak`)
+          if (mode === 'append') await fs.appendFile(file, content, 'utf8')
+          else await fs.writeFile(file, content, 'utf8')
+        } catch (error) {
+          return failure(`cannot write "${path}": ${message(error)}`)
+        }
 
-      const verb = mode === 'append' ? 'Appended' : 'Wrote'
-      const suffix = backup && exists ? ` (backup at ${path}.bak)` : ''
-      const header = `${verb} ${Buffer.byteLength(content)} bytes to ${path}${suffix}`
-      const diff = exists ? diffText(previous, mode === 'append' ? previous + content : content) : ''
-      return { content: diff.length > 0 ? `${header}\n\n${diff}` : header }
+        const verb = mode === 'append' ? 'Appended' : 'Wrote'
+        const suffix = backup && exists ? ` (backup at ${path}.bak)` : ''
+        const header = `${verb} ${Buffer.byteLength(content)} bytes to ${path}${suffix}`
+        const diff = exists ? diffText(previous, mode === 'append' ? previous + content : content) : ''
+        return { content: diff.length > 0 ? `${header}\n\n${diff}` : header }
+      })
     },
   }
 }
@@ -873,6 +880,24 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${source}$`)
 }
 
+function killProcessTree(child: ReturnType<typeof spawn>): void {
+  const pid = child.pid
+  if (!pid) return
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true })
+    } catch {
+      try { child.kill('SIGKILL') } catch {}
+    }
+    return
+  }
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch {
+    try { child.kill('SIGKILL') } catch {}
+  }
+}
+
 function runShell(command: string, options: ShellOptions): Promise<ShellResult> {
   return new Promise(resolve => {
     let child: ReturnType<typeof spawn>
@@ -882,6 +907,9 @@ function runShell(command: string, options: ShellOptions): Promise<ShellResult> 
         env: options.env,
         shell: true,
         windowsHide: true,
+        // POSIX: make the shell a process-group leader so timeout/abort can
+        // terminate its children too. Windows uses taskkill /T below.
+        detached: process.platform !== 'win32',
       })
     } catch (error) {
       resolve({ code: null, signal: null, error: error as Error, timedOut: false })
@@ -902,10 +930,10 @@ function runShell(command: string, options: ShellOptions): Promise<ShellResult> 
 
     const timer = setTimeout(() => {
       timedOut = true
-      child.kill('SIGKILL')
+      killProcessTree(child)
     }, options.timeout)
 
-    const onAbort = () => child.kill('SIGKILL')
+    const onAbort = () => killProcessTree(child)
     if (options.signal.aborted) onAbort()
     else options.signal.addEventListener('abort', onAbort, { once: true })
 

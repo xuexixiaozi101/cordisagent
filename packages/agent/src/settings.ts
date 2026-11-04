@@ -196,6 +196,25 @@ export class SettingsService extends Service {
     return DEFAULT_BASE_URLS[provider]
   }
 
+  /** Human-readable credential source for `/status`; never returns the key. */
+  keySource(provider = this.model.provider): string {
+    if (this.auth[provider]) return 'auth'
+    if (this.auth['*']) return 'auth:*'
+    if (this.auth['default']) return 'auth:default'
+    const envName = DEFAULT_KEY_ENV[provider] ?? `${providerEnvPrefix(provider)}_API_KEY`
+    if (envName && this.env[envName]) return `env:${envName}`
+    const entries = Object.values(this.auth)
+    return entries.length === 1 ? 'auth:single' : 'missing'
+  }
+
+  /** Human-readable base-URL source for `/status`. */
+  baseURLSource(provider = this.model.provider): string {
+    if (this.model.provider === provider && this.model.baseURL) return 'model'
+    const envName = `${providerEnvPrefix(provider)}_BASE_URL`
+    if (this.env[envName]) return `env:${envName}`
+    return DEFAULT_BASE_URLS[provider] ? 'default' : 'adapter'
+  }
+
   /** The loaded profile, failing loudly when none was configured. */
   requireModel(): ModelProfile {
     if (!this.model.provider || !this.model.model) {
