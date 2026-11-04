@@ -31,10 +31,10 @@ async function setup(cwd: string, config: BuiltinToolsConfig = {}): Promise<Cont
   return ctx
 }
 
-function call(ctx: Context, name: string, args: unknown): Promise<ToolResult> {
+function call(ctx: Context, name: string, args: unknown, cwd?: string): Promise<ToolResult> {
   return ctx.tools.execute(
     { type: 'tool-call', id: 'call-1', name, arguments: JSON.stringify(args) },
-    { agent: undefined as never, signal: new AbortController().signal, callId: 'call-1' },
+    { agent: undefined as never, signal: new AbortController().signal, callId: 'call-1', ...cwd === undefined ? {} : { cwd } },
   )
 }
 
@@ -234,6 +234,21 @@ describe('builtin tools', () => {
     await ctx.fiber.dispose()
   })
 
+  it('bounds a multi-megabyte bash output and spills the full stream', async () => {
+    const dir = tempDir()
+    const ctx = await setup(dir, { bashMaxOutputBytes: 4096, bashMaxOutputLines: 20 })
+
+    const result = await call(ctx, 'bash', { command: 'seq 1 200000' })
+    expect(result.isError).toBeFalsy()
+    expect(result.content).toContain('[Showing lines 199981-200000 of 200000')
+    const match = /Full output: (.+?)\]/.exec(result.content)
+    expect(match).not.toBeNull()
+    const full = readFileSync(match![1]!, 'utf8')
+    expect(full.length).toBeGreaterThan(1_000_000)
+    rmSync(match![1]!, { force: true })
+    await ctx.fiber.dispose()
+  })
+
   it('passes stdin and env to bash', async () => {
     const dir = tempDir()
     const ctx = await setup(dir)
@@ -243,6 +258,20 @@ describe('builtin tools', () => {
 
     const injected = await call(ctx, 'bash', { command: 'echo $GREETING', env: { GREETING: 'hi' } })
     expect(injected.content).toContain('stdout:\nhi')
+    await ctx.fiber.dispose()
+  })
+
+  it('honours an agent-level cwd from the tool context', async () => {
+    const dir = tempDir()
+    mkdirSync(join(dir, 'worktree'))
+    writeFileSync(join(dir, 'worktree', 'a.txt'), 'isolated\n')
+    const ctx = await setup(dir)
+    const worktree = join(dir, 'worktree')
+
+    expect((await call(ctx, 'read', { path: 'a.txt' }, worktree)).content).toBe('1| isolated')
+    expect((await call(ctx, 'bash', { command: 'pwd' }, worktree)).content).toContain(worktree)
+    await call(ctx, 'write', { path: 'b.txt', content: 'new' }, worktree)
+    expect(readFileSync(join(worktree, 'b.txt'), 'utf8')).toBe('new')
     await ctx.fiber.dispose()
   })
 

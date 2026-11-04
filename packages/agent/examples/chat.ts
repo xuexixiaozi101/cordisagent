@@ -29,6 +29,7 @@ import { COMMANDS, findCommand } from './ui/commands.ts'
 import {
   buildTranscript,
   buildTreeRows,
+  formatUsage,
   renderPlainTranscript,
   sessionStats,
 } from './ui/session-view.ts'
@@ -168,6 +169,9 @@ async function runPlainCommand(text: string): Promise<boolean> {
       return false
     case 'status': {
       const stats = sessionStats(agent.session)
+      const agentStats = agent.stats
+      const usage = formatUsage(agentStats.usage)
+      const cost = agentStats.usage.cost === undefined ? '' : ` · cost ${agentStats.usage.cost.toFixed(4)}`
       const settings = ctx.get('settings')
       const provider = agent.options.provider ?? settings?.model.provider ?? ''
       printLine([
@@ -177,6 +181,8 @@ async function runPlainCommand(text: string): Promise<boolean> {
           + ` · key ${settings.keySource(provider)} · base ${settings.baseURLSource(provider)}`] : [],
         `events    ${stats.events} total · ${stats.branchEvents} active branch`,
         `messages  ${stats.messages} · ${stats.turns} turns`,
+        usage ? `usage     ${usage}${cost}` : 'usage     (no usage yet)',
+        `activity  ${agentStats.modelCalls} calls · ${agentStats.toolCalls} tools · ${agentStats.retries} retries · ${agentStats.compactions} compactions`,
         `store     ${ctx.sessions.store?.dir ?? 'memory only'}`,
       ].join('\n'))
       return false
@@ -259,6 +265,21 @@ async function runPlainCommand(text: string): Promise<boolean> {
       } catch (error) {
         printLine(`导出失败：${error instanceof Error ? error.message : String(error)}`)
       }
+      return false
+    }
+    case 'skill': {
+      const skill = ctx.get('skills')?.get(rest)
+      if (!skill) {
+        printLine(`未知 skill：${rest || '(empty)'}`)
+        return false
+      }
+      agent.send([
+        `Use the "${skill.name}" skill for this task.`,
+        `SKILL.md: ${skill.path}`,
+        '',
+        skill.instructions,
+      ].join('\n'))
+      await agent.whenIdle()
       return false
     }
     case 'label': {

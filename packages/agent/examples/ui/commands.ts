@@ -97,6 +97,17 @@ export const COMMANDS: SlashCommand[] = [
     takesArgs: true,
   },
   {
+    name: 'skill',
+    description: '加载一个 skill 的完整指令',
+    usage: '/skill <name>',
+    takesArgs: true,
+    completeArgs: (ctx, prefix) => fuzzyFilter(
+      ctx.get('skills')?.list().map(skill => skill.name) ?? [],
+      prefix,
+      value => value,
+    ),
+  },
+  {
     name: 'tools',
     description: '列出当前注册的工具',
   },

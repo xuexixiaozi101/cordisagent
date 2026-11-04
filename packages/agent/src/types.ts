@@ -14,6 +14,7 @@ import type { SettingsService } from './settings.ts'
 import type { SystemPromptService } from './system-prompt.ts'
 import type { CompactionService } from './compaction-service.ts'
 import type { TeamService } from './team.ts'
+import type { SkillsService } from './skills.ts'
 import type { TeamMessage, TeamSnapshot } from './team-types.ts'
 
 declare module 'cordis' {
@@ -26,6 +27,7 @@ declare module 'cordis' {
     systemPrompt: SystemPromptService
     compaction: CompactionService
     team: TeamService
+    skills: SkillsService
   }
 
   interface Events {
@@ -131,6 +133,14 @@ export interface Message {
   content: ContentBlock[]
 }
 
+/** Optional provider pricing, in currency units per million tokens. */
+export interface ModelPricing {
+  inputPerMillion?: number
+  outputPerMillion?: number
+  cacheReadPerMillion?: number
+  cacheWritePerMillion?: number
+}
+
 /** Token accounting for one model call. */
 export interface TokenUsage {
   inputTokens: number
@@ -142,6 +152,27 @@ export interface TokenUsage {
 
 /** Why a model response stopped. */
 export type FinishReason = 'stop' | 'tool-calls' | 'max-tokens' | 'aborted' | 'error'
+
+/** Cumulative token and optional cost accounting for one agent. */
+export interface UsageTotals {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
+  cost?: number
+}
+
+/** Observable counters and usage for one live agent. */
+export interface AgentStats {
+  turns: number
+  modelCalls: number
+  toolCalls: number
+  retries: number
+  compactions: number
+  usage: UsageTotals
+  lastUsage?: TokenUsage
+}
 
 /** Raw streaming protocol emitted by an adapter. */
 export type StreamChunk =
@@ -183,6 +214,8 @@ export interface ToolCallContext {
   agent: Agent
   signal: AbortSignal
   callId: string
+  /** Agent-level working directory override for this dispatch. */
+  cwd?: string
 }
 
 /** Input resolved for one tool dispatch. */
@@ -214,7 +247,7 @@ export interface ToolDefinition {
 export type AgentStatus = 'idle' | 'running'
 
 /** Durable outcome of a turn. */
-export type TurnEndReason = 'completed' | 'max-tokens' | 'aborted' | 'error'
+export type TurnEndReason = 'completed' | 'max-tokens' | 'budget' | 'aborted' | 'error'
 
 /**
  * A durable compaction checkpoint appended to a session. `deriveMessages`
@@ -303,6 +336,8 @@ export interface AgentOptions {
   maxTokens?: number
   /** Context window used for compaction; defaults to the loaded model profile. */
   contextWindow?: number
+  /** Working directory for built-in tools; defaults to the tool plugin's cwd. */
+  cwd?: string
   /**
    * Tool-name allowlist visible to this agent. When set, only these tools are
    * declared to the model; omitted exposes every registered tool. Teammate
@@ -322,6 +357,12 @@ export interface AgentOptions {
   retryDelayMs?: number
   /** Per-attempt request timeout in milliseconds; `0` disables it. Default 300000. */
   requestTimeoutMs?: number
+  /** Stop a turn once its input+output+cache tokens exceed this value. `0` disables. */
+  maxTurnTokens?: number
+  /** Stop a session once cumulative tokens exceed this value. `0` disables. */
+  maxSessionTokens?: number
+  /** Optional pricing used by {@link Agent.stats}; does not affect requests. */
+  pricing?: ModelPricing
 }
 
 export interface CreateAgentOptions extends AgentOptions {

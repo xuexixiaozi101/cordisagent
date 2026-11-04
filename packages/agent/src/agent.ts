@@ -14,6 +14,7 @@ import { joinPrompts } from './system-prompt.ts'
 import { collectBranchEntries, type Session } from './session.ts'
 import type {
   AgentOptions,
+  AgentStats,
   AgentStatus,
   AssistantStreamFrame,
   BranchResult,
@@ -21,11 +22,14 @@ import type {
   FinishReason,
   GenerateOptions,
   Message,
+  ModelPricing,
   StreamChunk,
+  TokenUsage,
   ToolCallBlock,
   ToolResult,
   ToolResultBlock,
   TurnEndReason,
+  UsageTotals,
 } from './types.ts'
 
 /** Default number of parallel-safe tool calls admitted at once. */
@@ -52,12 +56,25 @@ export class Agent {
   private _status: AgentStatus = 'idle'
   private turn = 0
   private overflowRecoveryUsed = false
+  private readonly usageTotals: UsageTotals = emptyUsageTotals()
+  private readonly turnUsage: UsageTotals = emptyUsageTotals()
+  private lastUsage: TokenUsage | undefined
+  private modelCalls = 0
+  private toolCalls = 0
+  private retries = 0
+  private compactions = 0
 
   constructor(
     private readonly ctx: Context,
     readonly session: Session,
     readonly options: AgentOptions,
-  ) {}
+  ) {
+    for (const event of session.getBranch()) {
+      if (event.type !== 'assistant/message' || !event.data?.usage) continue
+      addUsage(this.usageTotals, event.data.usage as TokenUsage, options.pricing)
+    }
+    this.lastUsage = session.lastUsage()
+  }
 
   /** Stable agent identity, equal to its session identity. */
   get id(): string {
@@ -76,6 +93,19 @@ export class Agent {
   /** Whether work is queued or in flight. */
   get pending(): boolean {
     return this.nextTurn.length > 0 || this.nextStep.length > 0
+  }
+
+  /** Counters and cumulative token/cost usage for this live agent. */
+  get stats(): AgentStats {
+    return {
+      turns: this.turn,
+      modelCalls: this.modelCalls,
+      toolCalls: this.toolCalls,
+      retries: this.retries,
+      compactions: this.compactions,
+      usage: { ...this.usageTotals },
+      ...this.lastUsage === undefined ? {} : { lastUsage: this.lastUsage },
+    }
   }
 
   /** Enqueue a user message and open a turn when idle. */
@@ -142,6 +172,7 @@ export class Agent {
     const claimed = this.nextTurn.splice(0)
     const turn = ++this.turn
     this.overflowRecoveryUsed = false
+    resetUsage(this.turnUsage)
     const abort = new AbortController()
     this.abort = abort
     this.setStatus('running')
@@ -157,6 +188,10 @@ export class Agent {
       let step = 0
       while (true) {
         abort.signal.throwIfAborted()
+        if (this.budgetExceeded()) {
+          reason = 'budget'
+          break
+        }
         step += 1
         this.session.append('step/start', { turn, step })
         this.ctx.emit('agent/step-start', this, turn, step)
@@ -171,6 +206,10 @@ export class Agent {
         if (finish === 'max-tokens') reason = 'max-tokens'
         else if (finish === 'aborted') reason = 'aborted'
         else if (finish === 'error') reason = 'error'
+        if (this.budgetExceeded()) {
+          reason = 'budget'
+          break
+        }
 
         const continuesTurn = finish === 'tool-calls' || finish === 'stop'
         const toolCalls = (message?.content ?? []).filter((block): block is ToolCallBlock => block.type === 'tool-call')
@@ -247,6 +286,7 @@ export class Agent {
     let attempt = 0
 
     while (true) {
+      this.modelCalls += 1
       const attemptSignal = this.createAttemptSignal(signal, requestTimeoutMs)
       const assembler = new BlockAssembler()
       let index = 0
@@ -266,6 +306,7 @@ export class Agent {
         attemptSignal.cleanup()
       }
 
+      this.trackUsage(assembler.usage)
       const aborted = signal.aborted
       const timedOut = attemptSignal.timedOut()
       if (timedOut && failure === undefined) {
@@ -311,6 +352,7 @@ export class Agent {
         const terminal = failure ?? new Error(`model request for agent "${this.id}" failed`)
         if (blocks.length === 0 && attempt < maxRetries && isRetryableError(terminal)) {
           attempt += 1
+          this.retries += 1
           await this.delay(this.retryWait(retryDelay, attempt, terminal), signal)
           continue
         }
@@ -324,6 +366,20 @@ export class Agent {
       this.emitStreamFrame({ type: 'end', turn, step, outcome: 'committed' })
       return { message, finish: aborted ? 'aborted' : finish }
     }
+  }
+
+  private trackUsage(usage: TokenUsage | undefined): void {
+    if (!usage) return
+    this.lastUsage = usage
+    addUsage(this.usageTotals, usage, this.options.pricing)
+    addUsage(this.turnUsage, usage, this.options.pricing)
+  }
+
+  private budgetExceeded(): boolean {
+    const turnLimit = this.options.maxTurnTokens ?? 0
+    const sessionLimit = this.options.maxSessionTokens ?? 0
+    return (turnLimit > 0 && this.turnUsage.totalTokens >= turnLimit)
+      || (sessionLimit > 0 && this.usageTotals.totalTokens >= sessionLimit)
   }
 
   /**
@@ -446,6 +502,7 @@ export class Agent {
         signal,
       })
       if (!entry) return
+      this.compactions += 1
       this.session.append('compaction', entry)
       this.ctx.emit('agent/compaction', this, entry)
     } catch (error: unknown) {
@@ -599,8 +656,14 @@ export class Agent {
   }
 
   private dispatch(call: ToolCallBlock, signal: AbortSignal): Promise<ToolResult> {
+    this.toolCalls += 1
     this.ctx.emit('agent/tool-call', this, call)
-    return this.ctx.tools.execute(call, { agent: this, signal, callId: call.id })
+    return this.ctx.tools.execute(call, {
+      agent: this,
+      signal,
+      callId: call.id,
+      ...this.options.cwd === undefined ? {} : { cwd: this.options.cwd },
+    })
   }
 
   private commit(turn: number, step: number, call: ToolCallBlock, result: ToolResult): void {
@@ -608,6 +671,39 @@ export class Agent {
     this.session.append('tool/result', { turn, step, message })
     this.ctx.emit('agent/tool-result', this, message.content[0] as ToolResultBlock)
   }
+}
+
+function emptyUsageTotals(): UsageTotals {
+  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }
+}
+
+function resetUsage(target: UsageTotals): void {
+  target.inputTokens = 0
+  target.outputTokens = 0
+  target.cacheReadTokens = 0
+  target.cacheWriteTokens = 0
+  target.totalTokens = 0
+  delete target.cost
+}
+
+function addUsage(target: UsageTotals, usage: TokenUsage, pricing?: ModelPricing): void {
+  target.inputTokens += usage.inputTokens ?? 0
+  target.outputTokens += usage.outputTokens ?? 0
+  target.cacheReadTokens += usage.cacheReadTokens ?? 0
+  target.cacheWriteTokens += usage.cacheWriteTokens ?? 0
+  target.totalTokens += usage.totalTokens
+    ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+  const cost = usageCost(usage, pricing)
+  if (cost !== undefined) target.cost = (target.cost ?? 0) + cost
+}
+
+function usageCost(usage: TokenUsage, pricing?: ModelPricing): number | undefined {
+  if (!pricing) return undefined
+  const cost = (usage.inputTokens ?? 0) / 1_000_000 * (pricing.inputPerMillion ?? 0)
+    + (usage.outputTokens ?? 0) / 1_000_000 * (pricing.outputPerMillion ?? 0)
+    + (usage.cacheReadTokens ?? 0) / 1_000_000 * (pricing.cacheReadPerMillion ?? 0)
+    + (usage.cacheWriteTokens ?? 0) / 1_000_000 * (pricing.cacheWritePerMillion ?? 0)
+  return cost > 0 ? cost : 0
 }
 
 /** Concatenated text of a user message, used when a branch returns it to the editor. */

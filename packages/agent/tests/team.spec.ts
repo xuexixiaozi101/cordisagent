@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Context } from 'cordis'
 import {
@@ -113,6 +117,24 @@ describe('task board', () => {
 })
 
 describe('team service', () => {
+  it('persists worker sessions and exposes their transcripts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-team-'))
+    const ctx = new Context()
+    await mountServices(ctx, { sessions: { dir } })
+    await ctx.plugin(TeamService)
+    ctx.llm.register('mock', new TeamAdapter(() => text('worker result')))
+    const lead = ctx.agents.create({ provider: 'mock', model: 'mock' })
+    ctx.team.createTeam(ONE_WORKER, lead)
+    await ctx.team.waitFor('all_idle', 5_000)
+
+    const worker = ctx.team.snapshot().workers[0]
+    expect(worker.sessionId).toContain('alice')
+    expect(ctx.team.transcript('alice').length).toBeGreaterThan(0)
+    expect(ctx.sessions.persisted()).toContain(worker.sessionId)
+    await ctx.fiber.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
   it('creates workers and reports a settled worker to the lead', async () => {
     const adapter = new TeamAdapter(() => text('worker result'))
     const { ctx, snapshot } = await setupTeam(adapter)
@@ -125,6 +147,32 @@ describe('team service', () => {
     expect(messages.some(message => message.from === 'alice' && message.to === LEAD_NAME)).toBe(true)
 
     await ctx.fiber.dispose()
+  })
+
+  it('provisions isolated worktrees when enabled and removes them on shutdown', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'agent-team-repo-'))
+    const sessions = mkdtempSync(join(tmpdir(), 'agent-team-sessions-'))
+    execFileSync('git', ['init'], { cwd: repo, stdio: 'pipe' })
+    writeFileSync(join(repo, 'file.txt'), 'committed content')
+    execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' })
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' })
+
+    const ctx = new Context()
+    await mountServices(ctx, { sessions: { dir: sessions } })
+    await ctx.plugin(TeamService, { worktrees: true })
+    ctx.llm.register('mock', new TeamAdapter(() => text('worker result')))
+    const lead = ctx.agents.create({ provider: 'mock', model: 'mock', cwd: repo })
+    ctx.team.createTeam(ONE_WORKER, lead)
+    await ctx.team.waitFor('all_idle', 5_000)
+
+    const workspace = ctx.team.snapshot().workers[0].workspace
+    expect(workspace).toBeTruthy()
+    expect(existsSync(join(workspace!, 'file.txt'))).toBe(true)
+    await ctx.team.shutdown()
+    expect(existsSync(workspace!)).toBe(false)
+    await ctx.fiber.dispose()
+    rmSync(repo, { recursive: true, force: true })
+    rmSync(sessions, { recursive: true, force: true })
   })
 
   it('scopes worker tools so they cannot create nested teams', async () => {

@@ -44,6 +44,15 @@ export class AgentService extends Service {
       maxTokens: options.maxTokens ?? profile?.maxTokens,
       temperature: options.temperature ?? profile?.temperature,
       requestTimeoutMs: options.requestTimeoutMs ?? profile?.requestTimeoutMs,
+      pricing: options.pricing ?? profile?.pricing,
+      maxTurnTokens: options.maxTurnTokens,
+      maxSessionTokens: options.maxSessionTokens,
+    }
+    if (resolved.maxTurnTokens !== undefined && (!Number.isFinite(resolved.maxTurnTokens) || resolved.maxTurnTokens < 0)) {
+      throw new Error('maxTurnTokens must be zero or a positive number')
+    }
+    if (resolved.maxSessionTokens !== undefined && (!Number.isFinite(resolved.maxSessionTokens) || resolved.maxSessionTokens < 0)) {
+      throw new Error('maxSessionTokens must be zero or a positive number')
     }
     validateModelProfile({
       provider: resolved.provider ?? '',

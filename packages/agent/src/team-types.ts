@@ -67,6 +67,10 @@ export interface WorkerUsage {
 /** Observable state of one worker. */
 export interface WorkerSnapshot {
   name: string
+  /** Session id backing this worker; its JSONL log persists when sessions.dir is set. */
+  sessionId: string
+  /** Isolated git worktree path, when TeamService worktrees are enabled. */
+  workspace?: string
   role: string
   initialTask: string
   status: WorkerStatus

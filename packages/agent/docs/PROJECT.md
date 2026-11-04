@@ -134,7 +134,16 @@ diff，`bash` 流式输出进有界缓冲并分离 stdout/stderr/exitCode。
 ### 8. 全屏终端 UI
 模型输出流式纯文本，推理内容显示为暗色 `💭` 块，工具调用/结果渲染成青色 `⚙`
 盒子；`↑`/`↓` 翻输入历史，`PgUp`/`PgDn` 滚动，`Esc` 中止当前 turn，非 TTY
-自动降级为普通流式 REPL。
+自动降级为普通流式 REPL。支持 `@file` 补全、`/skill`、`/name`、`/label`、`/export`。
+
+### 9. Skills、团队隔离与观测
+- **Skills**：扫描 `skills/*/SKILL.md`，只把 name/description/path 放进 prompt；
+  `/skill <name>` 或模型按需 `read` 加载完整指令；
+- **Team**：worker session 通过 `ctx.sessions` 持久化，提供 `transcript()`；
+  可选 `worktrees: true` 为每个 worker 创建 detached git worktree，退出时清理；
+- **观测**：`agent.stats` 累计 token/cost、model/tool calls、retries、compactions；
+  `maxTurnTokens` / `maxSessionTokens` 超限以 `budget` 结束 turn；
+- **恢复/压测**：torn JSONL 尾部忽略、多 MB bash 输出仍保持有界内存。
 
 ---
 
@@ -157,13 +166,13 @@ diff，`bash` 流式输出进有界缓冲并分离 stdout/stderr/exitCode。
 
 | 指标 | 数值 |
 |---|---|
-| 源码规模 | 26 个 TS 模块，约 **6,700** 行 |
+| 源码规模 | 27 个 TS 模块，约 **7,100** 行 |
 | 内置服务 | 8 个（LLM/工具/设置/提示词/会话/压缩/团队/Agent） |
 | 内置工具 | 8 个 |
 | 会话事件类型 | turn/step/user/assistant/tool/compaction/branch_summary 等 |
 | 扩展点 | 2 个 waterfall + 1 个 serial + 10+ emit 事件 |
-| 单元测试 | **127** 个用例，约 2,950 行，覆盖分支/压缩/团队/工具/可靠性/导出/边界 |
-| 示例代码 | 约 3,900 行（含 3,500+ 行全屏 TUI） |
+| 单元测试 | **136** 个用例，约 3,200 行，覆盖分支/压缩/团队/工具/可靠性/导出/边界 |
+| 示例代码 | 约 4,000 行（含 3,500+ 行全屏 TUI） |
 | 团队规模上限 | 8 workers / 30 rounds / 200 messages / 128 tasks |
 
 ---
@@ -173,7 +182,7 @@ diff，`bash` 流式输出进有界缓冲并分离 stdout/stderr/exitCode。
 **Cordis Agent —— 插件化 LLM 智能体运行时**（个人项目 / 基于 Cordis 4 + TypeScript）
 
 - 在 **Cordis**（DeepSeek Harness 同款可组合元框架）之上，借鉴 **Pi** 的极简
-  上下文管理思想，从零实现可组合、可恢复的 Agent 运行时，源码约 6,700 行、127 个
+  上下文管理思想，从零实现可组合、可恢复的 Agent 运行时，源码约 7,100 行、136 个
   单测。
 - 设计 **append-only 会话树**：以 `id/parentId` 组织对话，支持从任意节点
   `continue`/`edit`/`summarize` 分支，`deriveMessages()` 从日志投影模型视图，

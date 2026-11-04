@@ -11,9 +11,13 @@
  * @module @cordisjs/plugin-agent/team
  */
 
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { Context, Service } from 'cordis'
 import type { Agent } from './agent.ts'
-import { Session } from './session.ts'
+import type { Session } from './session.ts'
 import { type TaskActionInput, type TaskActionResult, TaskBoard, type TeamTaskView } from './task-board.ts'
 import { createTeamTools } from './team-tools.ts'
 import {
@@ -46,6 +50,8 @@ export interface TeamServiceConfig {
   maxRounds?: number
   /** Default whole-team message budget. Default 200. */
   maxMessages?: number
+  /** Give each worker a detached git worktree. Requires a committed git repo. */
+  worktrees?: boolean
 }
 
 /** The surface the team tools call into; kept structural to avoid a runtime cycle. */
@@ -95,6 +101,8 @@ interface TeamRuntime {
   messages: TeamMessage[]
   nextMessageId: number
   lead: Agent
+  root?: string
+  worktrees: Map<string, string>
   shuttingDown: Set<string>
 }
 
@@ -102,6 +110,22 @@ const DEFAULT_ROUNDS = 8
 const DEFAULT_MESSAGES = 200
 /** One worker round may take many model calls; keep the lead from spinning. */
 const POLL_INTERVAL_MS = 200
+
+function gitRoot(cwd: string): string | undefined {
+  try {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim() || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function createWorktree(root: string, teamId: string, name: string): string {
+  const path = join(tmpdir(), 'cordis-agent-worktrees', teamId, name)
+  if (existsSync(path)) rmSync(path, { recursive: true, force: true })
+  mkdirSync(dirname(path), { recursive: true })
+  execFileSync('git', ['worktree', 'add', '--detach', path, 'HEAD'], { cwd: root, stdio: 'pipe' })
+  return path
+}
 
 function emptyUsage(): WorkerUsage {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 }
@@ -152,12 +176,14 @@ export class TeamService extends Service implements TeamControl {
   private readonly maxWorkers: number
   private readonly defaultRounds: number
   private readonly defaultMessages: number
+  private readonly useWorktrees: boolean
 
   constructor(ctx: Context, config: TeamServiceConfig = {}) {
     super(ctx, 'team')
     this.maxWorkers = config.maxWorkers ?? MAX_WORKERS
     this.defaultRounds = config.maxRounds ?? DEFAULT_ROUNDS
     this.defaultMessages = config.maxMessages ?? DEFAULT_MESSAGES
+    this.useWorktrees = config.worktrees ?? false
 
     for (const tool of createTeamTools(this)) ctx.tools.register(tool)
     ctx.systemPrompt.register({
@@ -183,6 +209,10 @@ export class TeamService extends Service implements TeamControl {
   createTeam(config: TeamLaunchConfig, lead: Agent): TeamSnapshot {
     if (this.team) throw new Error('A teammate team is already active. Shut it down first.')
     this.validateLaunchConfig(config)
+    const root = this.useWorktrees ? gitRoot(lead.options.cwd ?? process.cwd()) : undefined
+    if (this.useWorktrees && !root) {
+      throw new Error('team worktrees require a committed git repository')
+    }
 
     const team: TeamRuntime = {
       id: `team-${Date.now().toString(36)}`,
@@ -197,6 +227,8 @@ export class TeamService extends Service implements TeamControl {
       messages: [],
       nextMessageId: 1,
       lead,
+      ...root === undefined ? {} : { root },
+      worktrees: new Map(),
       shuttingDown: new Set(),
     }
     this.team = team
@@ -211,7 +243,9 @@ export class TeamService extends Service implements TeamControl {
 
     try {
       for (const spec of config.workers) {
-        team.workers.set(spec.name, this.createWorkerRuntime(team, spec, lead))
+        const workspace = team.root ? createWorktree(team.root, team.id, spec.name) : undefined
+        if (workspace) team.worktrees.set(spec.name, workspace)
+        team.workers.set(spec.name, this.createWorkerRuntime(team, spec, lead, workspace))
       }
       this.emitChange()
       for (const worker of team.workers.values()) this.startWorker(team, worker)
@@ -321,7 +355,7 @@ export class TeamService extends Service implements TeamControl {
       createdAt: team.createdAt,
       maxRounds: team.maxRounds,
       maxMessages: team.maxMessages,
-      workers: [...team.workers.values()].map(worker => this.workerSnapshot(worker)),
+      workers: [...team.workers.values()].map(worker => this.workerSnapshot(worker, team)),
       tasks: team.tasks.list().map(task => this.compactTask(task)),
       messages: team.messages.slice(-20).map(message => ({ ...message, content: truncateText(message.content, 400) })),
       messageCount: team.messages.length,
@@ -412,6 +446,16 @@ export class TeamService extends Service implements TeamControl {
     return before
   }
 
+  /** The live session backing a worker, including its persisted transcript. */
+  workerSession(name: string): Session | undefined {
+    return this.team?.workers.get(name)?.agent.session
+  }
+
+  /** Messages visible to a worker's model, for transcripts and inspection. */
+  transcript(name: string): ReturnType<Session['deriveMessages']> {
+    return this.workerSession(name)?.deriveMessages() ?? []
+  }
+
   workerNameOf(agent: Agent): string | undefined {
     if (!this.team) return undefined
     for (const worker of this.team.workers.values()) {
@@ -431,12 +475,12 @@ export class TeamService extends Service implements TeamControl {
     return this.team?.lead
   }
 
-  private createWorkerRuntime(team: TeamRuntime, spec: WorkerSpec, lead: Agent): WorkerRuntime {
-    const session = new Session(this.ctx, `${team.id}-${spec.name}`)
+  private createWorkerRuntime(team: TeamRuntime, spec: WorkerSpec, lead: Agent, workspace?: string): WorkerRuntime {
+    const session = this.ctx.sessions.create(`${team.id}-${spec.name}`)
     const tools = [...new Set<string>([...(spec.tools ?? DEFAULT_WORKER_TOOLS), 'team_message', 'team_task'])]
     const agent = this.ctx.agents.create({
       session,
-      system: this.buildWorkerSystemPrompt(team, spec),
+      system: this.buildWorkerSystemPrompt(team, spec, workspace),
       includeSystemPrompt: false,
       tools,
       provider: lead.options.provider,
@@ -444,6 +488,7 @@ export class TeamService extends Service implements TeamControl {
       ...lead.options.temperature === undefined ? {} : { temperature: lead.options.temperature },
       ...lead.options.maxTokens === undefined ? {} : { maxTokens: lead.options.maxTokens },
       ...lead.options.contextWindow === undefined ? {} : { contextWindow: lead.options.contextWindow },
+      ...workspace === undefined ? {} : { cwd: workspace },
     })
     return {
       spec,
@@ -578,7 +623,7 @@ export class TeamService extends Service implements TeamControl {
     }
   }
 
-  private buildWorkerSystemPrompt(team: TeamRuntime, spec: WorkerSpec): string {
+  private buildWorkerSystemPrompt(team: TeamRuntime, spec: WorkerSpec, workspace?: string): string {
     const roster = [
       `- ${LEAD_NAME}: coordinates work and synthesizes the final answer`,
       ...team.memberSpecs.map(member => `- ${member.name}: ${member.role}; assignment: ${oneLine(member.task, 240)}`),
@@ -609,6 +654,7 @@ export class TeamService extends Service implements TeamControl {
       `Role: ${spec.role}`,
       `Team objective: ${team.objective}`,
       `Initial assignment: ${spec.task}`,
+      ...workspace === undefined ? [] : [`Working directory: ${workspace}`],
       `Team roster:\n${roster}\nUse team_task and team_message to coordinate work.`,
       modeProtocol,
       'COORDINATION RULES:',
@@ -623,9 +669,11 @@ export class TeamService extends Service implements TeamControl {
     ].join('\n\n')
   }
 
-  private workerSnapshot(worker: WorkerRuntime): WorkerSnapshot {
+  private workerSnapshot(worker: WorkerRuntime, team: TeamRuntime): WorkerSnapshot {
     return {
       name: worker.spec.name,
+      sessionId: worker.agent.id,
+      ...team.worktrees.has(worker.spec.name) ? { workspace: team.worktrees.get(worker.spec.name)! } : {},
       role: worker.spec.role,
       initialTask: worker.spec.task,
       status: worker.status,
@@ -635,6 +683,20 @@ export class TeamService extends Service implements TeamControl {
       rounds: worker.rounds,
       usage: { ...worker.usage },
     }
+  }
+
+  private removeWorktree(team: TeamRuntime, name: string): void {
+    const workspace = team.worktrees.get(name)
+    if (!workspace || !team.root) return
+    team.worktrees.delete(name)
+    try {
+      execFileSync('git', ['worktree', 'remove', '--force', workspace], { cwd: team.root, stdio: 'pipe' })
+    } catch {
+      try { rmSync(workspace, { recursive: true, force: true }) } catch {}
+    }
+    try {
+      execFileSync('git', ['worktree', 'prune'], { cwd: team.root, stdio: 'pipe' })
+    } catch {}
   }
 
   private validateLaunchConfig(config: TeamLaunchConfig): void {
@@ -716,6 +778,7 @@ export class TeamService extends Service implements TeamControl {
     worker.activity = undefined
     // AgentService.delete disposes the agent (aborting any in-flight turn).
     this.ctx.agents.delete(worker.agent.id)
+    this.removeWorktree(team, worker.spec.name)
     team.shuttingDown.delete(worker.spec.name)
   }
 
@@ -729,6 +792,7 @@ export class TeamService extends Service implements TeamControl {
       } catch {
         // Best-effort teardown; never block disposal.
       }
+      this.removeWorktree(team, worker.spec.name)
     }
     this.team = undefined
     this.ctx.emit('team/change', { ...this.emptySnapshot(team) })
@@ -742,7 +806,7 @@ export class TeamService extends Service implements TeamControl {
       createdAt: team.createdAt,
       maxRounds: team.maxRounds,
       maxMessages: team.maxMessages,
-      workers: [...team.workers.values()].map(worker => this.workerSnapshot(worker)),
+      workers: [...team.workers.values()].map(worker => this.workerSnapshot(worker, team)),
       tasks: team.tasks.list().map(task => this.compactTask(task)),
       messages: [],
       messageCount: team.messages.length,

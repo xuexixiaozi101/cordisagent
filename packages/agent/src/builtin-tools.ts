@@ -161,7 +161,7 @@ function readTool(cwd: string, maxBytes: number, maxLines: number, maxFileBytes:
       required: ['path'],
     },
     parallel: true,
-    async execute(args) {
+    async execute(args, context) {
       const input = parseArgs<{ path?: unknown; offset?: unknown; limit?: unknown; cwd?: unknown }>(
         args,
         ['path', 'offset', 'limit', 'cwd'],
@@ -169,7 +169,7 @@ function readTool(cwd: string, maxBytes: number, maxLines: number, maxFileBytes:
       const path = requireString(input.path, 'path')
       const start = Math.max(1, optionalInteger(input.offset, 'offset', 1))
       const limit = Math.max(1, optionalInteger(input.limit, 'limit', maxLines))
-      const file = resolvePath(resolveBase(cwd, input), path)
+      const file = resolvePath(resolveBase(context.cwd ?? cwd, input), path)
 
       const stat = await fs.stat(file).catch(() => undefined)
       if (!stat) return failure(`cannot read "${path}": no such file`)
@@ -249,7 +249,7 @@ function bashTool(cwd: string, defaultTimeout: number, maxOutputBytes: number, m
       const stderr = new OutputAccumulator({ maxBytes: maxOutputBytes, maxLines: maxOutputLines, tempFilePrefix: 'cordis-bash' })
 
       const result = await runShell(command, {
-        cwd: resolveBase(cwd, input),
+        cwd: resolveBase(context.cwd ?? cwd, input),
         timeout,
         signal: context.signal,
         stdin: optionalString(input.stdin, 'stdin', ''),
@@ -303,7 +303,7 @@ function editTool(cwd: string, mutations: FileMutationQueue): ToolDefinition {
       },
       required: ['path', 'oldText', 'newText'],
     },
-    async execute(args) {
+    async execute(args, context) {
       const input = parseArgs<{
         path?: unknown
         oldText?: unknown
@@ -319,7 +319,7 @@ function editTool(cwd: string, mutations: FileMutationQueue): ToolDefinition {
       const useRegex = input.regex === true
       if (!useRegex && oldText === newText) return failure('oldText and newText are identical')
 
-      const file = resolvePath(resolveBase(cwd, input), path)
+      const file = resolvePath(resolveBase(context.cwd ?? cwd, input), path)
       return mutations.run(file, async () => {
         let text: string
         try {
@@ -401,7 +401,7 @@ function writeTool(cwd: string, mutations: FileMutationQueue): ToolDefinition {
       },
       required: ['path', 'content'],
     },
-    async execute(args) {
+    async execute(args, context) {
       const input = parseArgs<{
         path?: unknown
         content?: unknown
@@ -418,7 +418,7 @@ function writeTool(cwd: string, mutations: FileMutationQueue): ToolDefinition {
       }
       const createOnly = input.createOnly === true
       const backup = input.backup === true
-      const file = resolvePath(resolveBase(cwd, input), path)
+      const file = resolvePath(resolveBase(context.cwd ?? cwd, input), path)
       return mutations.run(file, async () => {
         const exists = await fileExists(file)
         if (createOnly && exists) return failure(`"${path}" already exists`)
@@ -473,7 +473,7 @@ function grepTool(cwd: string, ignoredDirs: Set<string>): ToolDefinition {
       required: ['pattern'],
     },
     parallel: true,
-    async execute(args) {
+    async execute(args, context) {
       const input = parseArgs<{
         pattern?: unknown
         path?: unknown
@@ -491,7 +491,7 @@ function grepTool(cwd: string, ignoredDirs: Set<string>): ToolDefinition {
         'contextBefore', 'contextAfter', 'countOnly', 'filesOnly', 'maxResults',
       ])
       const pattern = requireString(input.pattern, 'pattern')
-      const base = resolveBase(cwd, input)
+      const base = resolveBase(context.cwd ?? cwd, input)
       const target = resolvePath(base, optionalString(input.path, 'path', '.'))
       const glob = optionalString(input.glob, 'glob', '')
       const maxResults = Math.max(1, optionalInteger(input.maxResults, 'maxResults', DEFAULT_MAX_RESULTS))
@@ -574,13 +574,13 @@ function findTool(cwd: string, ignoredDirs: Set<string>): ToolDefinition {
       required: ['pattern'],
     },
     parallel: true,
-    async execute(args) {
+    async execute(args, context) {
       const input = parseArgs<{ pattern?: unknown; path?: unknown; type?: unknown; maxResults?: unknown; cwd?: unknown }>(
         args,
         ['pattern', 'path', 'type', 'maxResults', 'cwd'],
       )
       const pattern = requireString(input.pattern, 'pattern')
-      const base = resolveBase(cwd, input)
+      const base = resolveBase(context.cwd ?? cwd, input)
       const root = resolvePath(base, optionalString(input.path, 'path', '.'))
       const type = optionalString(input.type, 'type', '')
       if (type !== '' && type !== 'f' && type !== 'd') return failure(`unknown type "${type}"; use "f" or "d"`)
@@ -623,7 +623,7 @@ function lsTool(cwd: string, ignoredDirs: Set<string>): ToolDefinition {
       required: [],
     },
     parallel: true,
-    async execute(args) {
+    async execute(args, context) {
       const input = parseArgs<{
         path?: unknown
         cwd?: unknown
@@ -633,7 +633,7 @@ function lsTool(cwd: string, ignoredDirs: Set<string>): ToolDefinition {
         maxResults?: unknown
       }>(args, ['path', 'cwd', 'recursive', 'all', 'sort', 'maxResults'])
       const path = optionalString(input.path, 'path', '.')
-      const dir = resolvePath(resolveBase(cwd, input), path)
+      const dir = resolvePath(resolveBase(context.cwd ?? cwd, input), path)
       const recursive = input.recursive === true
       const includeHidden = input.all === true
       const sort = optionalString(input.sort, 'sort', 'name')

@@ -25,6 +25,7 @@ import type { AgentOptions } from './types.ts'
 import { CompactionService } from './compaction-service.ts'
 import { codingPrompt, type CodingPromptConfig } from './coding-prompt.ts'
 import { LlmService } from './llm.ts'
+import { type SkillsConfig, SkillsService } from './skills.ts'
 import { SessionService } from './session.ts'
 import type { SessionServiceConfig } from './session.ts'
 import { SettingsService } from './settings.ts'
@@ -41,6 +42,7 @@ export * from './settings.ts'
 export * from './system-prompt.ts'
 export * from './coding-prompt.ts'
 export * from './prompt-templates.ts'
+export * from './skills.ts'
 export * from './truncate.ts'
 export * from './output-files.ts'
 export * from './output-accumulator.ts'
@@ -67,6 +69,8 @@ export interface HarnessConfig {
   compaction?: ConstructorParameters<typeof CompactionService>[1]
   /** Default coding prompt/context discovery; `false` disables it. */
   codingPrompt?: CodingPromptConfig | false
+  /** Skill discovery; `false` disables it. */
+  skills?: SkillsConfig | false
 }
 
 /** Standard composition: settings, llm, tools, prompt, sessions, agents. */
@@ -76,6 +80,7 @@ export function agentHarness(ctx: Context, config: HarnessConfig = {}): void {
   ctx.plugin(SettingsService, config.settings ?? {})
   ctx.plugin(SystemPromptService)
   if (config.codingPrompt !== false) ctx.plugin(codingPrompt, config.codingPrompt ?? {})
+  if (config.skills !== false) ctx.plugin(SkillsService, config.skills ?? {})
   ctx.plugin(SessionService, config.sessions ?? {})
   ctx.plugin(CompactionService, config.compaction ?? {})
   ctx.plugin(AgentService, { agents: config.agents })
@@ -88,6 +93,7 @@ export async function mountHarness(ctx: Context, config: HarnessConfig = {}): Pr
   await ctx.plugin(SettingsService, config.settings ?? {})
   await ctx.plugin(SystemPromptService)
   if (config.codingPrompt !== false) await ctx.plugin(codingPrompt, config.codingPrompt ?? {})
+  if (config.skills !== false) await ctx.plugin(SkillsService, config.skills ?? {})
   await ctx.plugin(SessionService, config.sessions ?? {})
   await ctx.plugin(CompactionService, config.compaction ?? {})
   await ctx.plugin(AgentService, { agents: config.agents })

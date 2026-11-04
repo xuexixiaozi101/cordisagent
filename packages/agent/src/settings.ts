@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Context, Service } from 'cordis'
+import type { ModelPricing } from './types.ts'
 
 /** One model route and its request limits. */
 export interface ModelProfile {
@@ -24,6 +25,8 @@ export interface ModelProfile {
   temperature?: number
   /** Per-attempt request timeout; `0` disables it. */
   requestTimeoutMs?: number
+  /** Optional pricing used for usage cost accounting. */
+  pricing?: ModelPricing
 }
 
 /** Provider route → credential. The keys `*` and `default` are fallbacks. */
@@ -125,6 +128,9 @@ export function validateModelProfile(model: ModelProfile): void {
     && (!Number.isFinite(model.temperature) || model.temperature < 0 || model.temperature > 2)) {
     throw new Error('model temperature must be between 0 and 2')
   }
+  for (const [key, value] of Object.entries(model.pricing ?? {})) {
+    if (!Number.isFinite(value) || value < 0) throw new Error(`model pricing.${key} must be a non-negative number`)
+  }
 }
 
 /** Accept either a single profile or `{ models: [...], default }`. */
@@ -144,7 +150,18 @@ function normalizeModel(raw: any): ModelProfile {
     ...value.maxTokens === undefined ? {} : { maxTokens: Number(value.maxTokens) },
     ...value.temperature === undefined ? {} : { temperature: Number(value.temperature) },
     ...value.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: Number(value.requestTimeoutMs) },
+    ...normalizePricing(value.pricing) === undefined ? {} : { pricing: normalizePricing(value.pricing) },
   }
+}
+
+function normalizePricing(raw: any): ModelPricing | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const pricing: ModelPricing = {}
+  for (const key of ['inputPerMillion', 'outputPerMillion', 'cacheReadPerMillion', 'cacheWritePerMillion'] as const) {
+    const value = Number(raw[key])
+    if (raw[key] !== undefined && Number.isFinite(value)) pricing[key] = value
+  }
+  return Object.keys(pricing).length > 0 ? pricing : undefined
 }
 
 /** Accept a provider map, a single `{ apiKey }`, or a bare string. */

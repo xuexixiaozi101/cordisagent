@@ -63,7 +63,7 @@ node --import tsx packages/agent/examples/chat.ts
 # or from the repo root:
 yarn agent
 # commands: /tree /resume /new /clear /cancel /top /bottom /compact /status /tools
-#           /name /export /label /help /exit /team /team-tasks
+#           /name /export /label /skill <name> /help /exit /team /team-tasks
 #           /team-message <n> /team-stop [name]
 # type @path for fuzzy file completion
 # Ctrl-T opens the branch picker; Esc aborts the running turn
@@ -158,7 +158,9 @@ their own to opt out of summarization/prompt injection, or pass
 ```
 
 It also accepts `{ "default": "<model id>", "models": [ ... ] }` to select one
-of several profiles.
+of several profiles. An optional `pricing` object (`inputPerMillion`,
+`outputPerMillion`, `cacheReadPerMillion`, `cacheWritePerMillion`) powers
+`agent.stats.usage.cost`; it never changes the request.
 
 `auth.json` — provider → credential (`apiKey` is normalized to the `*`
 fallback):
@@ -204,6 +206,25 @@ Review the staged changes with focus on ${1:-correctness}.
 `/review security` expands to the template body. Supported placeholders:
 `$1`…`$9`, `$@`/`$ARGUMENTS`, `${1:-default}`, `${@:N}`, and `${@:N:L}`.
 Templates are loaded when the chat app starts; restart after editing them.
+
+## Skills
+
+Directories under `./skills/` (and `./.agents/skills/`) containing `SKILL.md`
+are advertised by name/description/path in the system prompt. Full instructions
+stay on disk until needed. `/skill <name>` loads a skill explicitly; the model
+can also `read` the listed path when a task matches.
+
+```text
+skills/pdf-tools/SKILL.md
+---
+name: pdf-tools
+description: Extract text and tables from PDFs
+---
+Read references/formats.md first.
+```
+
+`SkillsService` is mounted by the harness; pass `skills: false` or
+`skills: { dirs }` to control it. MCP is not included.
 
 ## OpenAI-compatible adapter
 
@@ -282,7 +303,7 @@ turn/start
   step/end
   tool calls remain, or next-step steering arrived → next step
   otherwise close
-turn/end { completed | max-tokens | aborted | error }
+turn/end { completed | max-tokens | budget | aborted | error }
 ```
 
 `turn/*`, `step/*`, `user/message`, `assistant/message`, and `tool/result` are
@@ -298,6 +319,10 @@ and `llm/stream` are waterfalls that let plugins rewrite the request or stream.
 - **Timeouts** — each attempt has a per-request timeout (`requestTimeoutMs`,
   default 300s; `0` disables it). The turn abort signal is combined with the
   timeout, so cancellation still wins.
+- **Usage and budgets** — `agent.stats` exposes cumulative tokens, optional cost,
+  model/tool call counts, retries, and compactions. `maxTurnTokens` and
+  `maxSessionTokens` stop a turn with `turn/end { reason: 'budget' }`; optional
+  `pricing` is used only for cost accounting and does not change requests.
 - **Compaction** — when `CompactionService` is mounted, history that crosses
   `contextWindow - reserveTokens` is summarized by the model into a structured
   checkpoint (goal, progress, decisions, next steps, file lists). Recent history
@@ -422,6 +447,12 @@ message, 128 tasks. Mount-time events: `team/change` (any state change) and
 `team/message` (one routed message). A team lives only in the current context;
 switching the chat session shuts it down.
 
+Worker sessions use `ctx.sessions.create`, so their transcripts are exposed via
+`ctx.team.workerSession(name)` / `ctx.team.transcript(name)` and persist when
+`sessions.dir` is configured. Team roster/task-board state is still in memory.
+Pass `TeamService({ worktrees: true })` to give each worker a detached git
+worktree (requires a committed repo); worktrees are removed on shutdown.
+
 ## Extension points
 
 - **Add a provider** — `ctx.llm.register(provider, adapter)`.
@@ -465,5 +496,7 @@ yarn test agent
 - Prompt caching and provider-specific request metadata.
 - Session forking (copying one path into a new session file).
 - An editable tree view beyond labels.
-- Per-worker transcripts, git-worktree isolation, and team persistence across
-  process restarts; teammate state currently lives in memory only.
+- Restoring a team roster/task board after a process restart; worker sessions
+  and optional worktrees exist, but the team itself is not reattached.
+- MCP and external telemetry. Skills cover on-demand instructions, and
+  `agent.stats` covers local usage/counters.

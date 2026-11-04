@@ -697,6 +697,9 @@ export class ChatApp {
       case 'label':
         this.setLabel(args)
         break
+      case 'skill':
+        this.loadSkill(args)
+        break
       case 'export':
         this.exportSession(args)
         break
@@ -740,6 +743,21 @@ export class ChatApp {
     this.render()
   }
 
+  private loadSkill(name: string): void {
+    const skill = this.ctx.get('skills')?.get(name)
+    if (!skill) {
+      this.notify(`未知 skill：${name || '(empty)'}`, 'warn')
+      this.render()
+      return
+    }
+    this.sendPrompt([
+      `Use the "${skill.name}" skill for this task.`,
+      `SKILL.md: ${skill.path}`,
+      '',
+      skill.instructions,
+    ].join('\n'))
+  }
+
   private exportSession(args: string): void {
     const path = args || join(process.cwd(), `${this.agent.id}.md`)
     try {
@@ -761,7 +779,9 @@ export class ChatApp {
   private statusReport(): string {
     const agent = this.agent
     const stats = sessionStats(agent.session)
-    const usage = formatUsage(stats.usage)
+    const agentStats = agent.stats
+    const usage = formatUsage(agentStats.usage)
+    const cost = agentStats.usage.cost === undefined ? '' : ` · cost ${agentStats.usage.cost.toFixed(4)}`
     const settings = this.ctx.get('settings')
     const provider = agent.options.provider ?? settings?.model.provider ?? ''
     const lines = [
@@ -773,7 +793,8 @@ export class ChatApp {
         + (agent.options.maxTokens ? ` · max ${formatTokens(agent.options.maxTokens)} output` : ''),
       `events    ${stats.events} total · ${stats.branchEvents} on active branch`,
       `messages  ${stats.messages} · ${stats.userMessages} user · ${stats.turns} turns`,
-      usage ? `tokens    ${usage}` : 'tokens    (no usage yet)',
+      usage ? `usage     ${usage}${cost}` : 'usage     (no usage yet)',
+      `activity  ${agentStats.modelCalls} calls · ${agentStats.toolCalls} tools · ${agentStats.retries} retries · ${agentStats.compactions} compactions`,
       `store     ${this.ctx.sessions.store?.dir ?? 'memory only'}`,
     ]
     const team = this.team()
@@ -1196,7 +1217,7 @@ export class ChatApp {
     }
 
     const stats = sessionStats(this.agent.session)
-    const usage = formatUsage(stats.usage)
+    const usage = formatUsage(this.agent.stats.usage)
     const team = this.team()
     let teamText = ''
     if (team?.hasTeam()) {
