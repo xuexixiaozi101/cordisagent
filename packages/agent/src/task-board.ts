@@ -185,6 +185,25 @@ export class TaskBoard {
     return this.view(task)
   }
 
+  /** Serialise the board for team persistence. */
+  toJSON(): TeamTask[] {
+    return this.list().map(task => cloneTask(task))
+  }
+
+  /** Restore a previously serialised board. */
+  restore(tasks: TeamTask[]): void {
+    this.tasks.clear()
+    this.nextId = 1
+    for (const raw of tasks.slice(0, MAX_TASKS)) {
+      if (!Number.isInteger(raw.id) || raw.id < 1) continue
+      this.tasks.set(raw.id, {
+        ...raw,
+        dependsOn: [...new Set(raw.dependsOn ?? [])],
+      })
+      this.nextId = Math.max(this.nextId, raw.id + 1)
+    }
+  }
+
   /** Whether every non-cancelled task is completed (false for an empty board). */
   allComplete(): boolean {
     const active = [...this.tasks.values()].filter(task => task.status !== 'cancelled')

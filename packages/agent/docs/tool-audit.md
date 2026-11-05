@@ -25,8 +25,9 @@
   跨进程同时写同一文件仍可能覆盖。
 - `grep` 使用 JavaScript 正则逐行扫描，不是 ripgrep；大仓库性能会明显更差。
 - 只忽略 `node_modules` / `.git`，没有解析 `.gitignore`。
-- 没有 MCP、codemode、tool_search 或用户自定义工具的加载机制；目前依赖
-  `ctx.tools.register()` 的代码级扩展。
+- MCP 通过 stdio client 接入（`mcp__server__tool`）；codemode、tool_search 和
+  远程 MCP transport 尚未实现。
+- 其余扩展仍依赖 `ctx.tools.register()` 的代码级注册。
 
 ## 验证方式
 

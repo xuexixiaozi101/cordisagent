@@ -16,6 +16,7 @@ import {
   builtinTools,
   estimateContextTokens,
   expandPromptTemplate,
+  loadMcpConfig,
   loadPromptTemplates,
   mountHarness,
   OpenAIAdapterPlugin,
@@ -63,6 +64,7 @@ const ctx = new Context()
 await mountHarness(ctx, {
   settings: { dir },
   sessions: { dir: `${dir}/.sessions` },
+  mcp: loadMcpConfig(join(process.cwd(), 'mcp.json')),
 })
 
 await ctx.plugin(builtinTools, { cwd: process.cwd() })

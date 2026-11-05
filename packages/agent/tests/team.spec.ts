@@ -149,6 +149,33 @@ describe('team service', () => {
     await ctx.fiber.dispose()
   })
 
+  it('restores the team roster, tasks, and transcripts after a restart', async () => {
+    const sessions = mkdtempSync(join(tmpdir(), 'agent-team-restore-'))
+    const first = new Context()
+    await mountServices(first, { sessions: { dir: sessions } })
+    await first.plugin(TeamService)
+    first.llm.register('mock', new TeamAdapter(() => text('worker result')))
+    const lead = first.agents.create({ provider: 'mock', model: 'mock', sessionId: 'lead-session' })
+    first.team.createTeam(ONE_WORKER, lead)
+    await first.team.waitFor('all_idle', 5_000)
+    first.team.flush()
+    const teamId = first.team.snapshot().id
+    await first.fiber.dispose()
+
+    const second = new Context()
+    await mountServices(second, { sessions: { dir: sessions } })
+    const restoredLead = second.agents.create({ provider: 'mock', model: 'mock', sessionId: 'lead-session' })
+    await second.plugin(TeamService)
+    const snapshot = second.team.snapshot()
+    expect(snapshot.id).toBe(teamId)
+    expect(snapshot.workers.map(worker => worker.name)).toEqual(['alice'])
+    expect(snapshot.tasks).toHaveLength(1)
+    expect(second.team.actorOf(restoredLead)).toBe(LEAD_NAME)
+    expect(second.team.transcript('alice').length).toBeGreaterThan(0)
+    await second.fiber.dispose()
+    rmSync(sessions, { recursive: true, force: true })
+  })
+
   it('provisions isolated worktrees when enabled and removes them on shutdown', async () => {
     const repo = mkdtempSync(join(tmpdir(), 'agent-team-repo-'))
     const sessions = mkdtempSync(join(tmpdir(), 'agent-team-sessions-'))

@@ -6,8 +6,9 @@
  *   $EDITOR packages/agent/examples/auth.json   # fill in your API key
  *   node --import tsx packages/agent/examples/run.ts "your prompt"
  */
+import { join } from 'node:path'
 import { Context } from 'cordis'
-import { builtinTools, mountHarness, OpenAIAdapterPlugin } from '../src/index.ts'
+import { builtinTools, loadMcpConfig, mountHarness, OpenAIAdapterPlugin } from '../src/index.ts'
 
 const dir = import.meta.dirname
 const prompt = process.argv.slice(2).join(' ') || 'What time is it? Use the get_time tool.'
@@ -16,6 +17,7 @@ const ctx = new Context()
 await mountHarness(ctx, {
   settings: { dir },
   sessions: { dir: `${dir}/.sessions` },
+  mcp: loadMcpConfig(join(process.cwd(), 'mcp.json')),
 })
 
 await ctx.plugin(builtinTools, { cwd: process.cwd() })

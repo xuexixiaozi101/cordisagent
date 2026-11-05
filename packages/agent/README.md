@@ -224,7 +224,25 @@ Read references/formats.md first.
 ```
 
 `SkillsService` is mounted by the harness; pass `skills: false` or
-`skills: { dirs }` to control it. MCP is not included.
+`skills: { dirs }` to control it.
+
+## MCP
+
+`mcpServers` starts stdio MCP servers and registers their tools as
+`mcp__<server>__<tool>`. It performs `initialize`, `tools/list`, and
+`tools/call`; server stderr is ignored and tool results are flattened to text.
+
+```json
+{
+  "servers": [
+    { "name": "fs", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"] }
+  ]
+}
+```
+
+Load it with `mcp: loadMcpConfig('./mcp.json')` in `mountHarness`, or mount
+`mcpServers` directly. The bundled examples read `./mcp.json` if present.
+Only the stdio transport is implemented; remote/SSE MCP servers are not.
 
 ## OpenAI-compatible adapter
 
@@ -448,10 +466,13 @@ message, 128 tasks. Mount-time events: `team/change` (any state change) and
 switching the chat session shuts it down.
 
 Worker sessions use `ctx.sessions.create`, so their transcripts are exposed via
-`ctx.team.workerSession(name)` / `ctx.team.transcript(name)` and persist when
-`sessions.dir` is configured. Team roster/task-board state is still in memory.
-Pass `TeamService({ worktrees: true })` to give each worker a detached git
-worktree (requires a committed repo); worktrees are removed on shutdown.
+`ctx.team.workerSession(name)` / `ctx.team.transcript(name)`. Team roster,
+tasks, messages, and counters are written to `<sessions.dir>/teams/team.json`
+(debounced) and restored when `TeamService` is mounted again; a restored lead is
+reattached lazily when it first uses a team tool. Pass
+`TeamService({ worktrees: true })` to give each worker a detached git worktree
+(requires a committed repo); worktrees are removed on shutdown and are not
+recreated after a restart.
 
 ## Extension points
 
@@ -496,7 +517,7 @@ yarn test agent
 - Prompt caching and provider-specific request metadata.
 - Session forking (copying one path into a new session file).
 - An editable tree view beyond labels.
-- Restoring a team roster/task board after a process restart; worker sessions
-  and optional worktrees exist, but the team itself is not reattached.
-- MCP and external telemetry. Skills cover on-demand instructions, and
-  `agent.stats` covers local usage/counters.
+- Remote/SSE MCP transports; only stdio is implemented.
+- Recreating git worktrees after a team restart; existing worktree paths are
+  reused if still present.
+- External telemetry. `agent.stats` covers local usage/counters.

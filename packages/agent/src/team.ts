@@ -12,13 +12,13 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Context, Service } from 'cordis'
 import type { Agent } from './agent.ts'
 import type { Session } from './session.ts'
-import { type TaskActionInput, type TaskActionResult, TaskBoard, type TeamTaskView } from './task-board.ts'
+import { type TaskActionInput, type TaskActionResult, TaskBoard, type TeamTask, type TeamTaskView } from './task-board.ts'
 import { createTeamTools } from './team-tools.ts'
 import {
   BROADCAST_RECIPIENT,
@@ -52,6 +52,8 @@ export interface TeamServiceConfig {
   maxMessages?: number
   /** Give each worker a detached git worktree. Requires a committed git repo. */
   worktrees?: boolean
+  /** Directory for durable team state; defaults to `<sessions.dir>/teams`. */
+  stateDir?: string
 }
 
 /** The surface the team tools call into; kept structural to avoid a runtime cycle. */
@@ -100,10 +102,37 @@ interface TeamRuntime {
   tasks: TaskBoard
   messages: TeamMessage[]
   nextMessageId: number
-  lead: Agent
+  lead?: Agent
   root?: string
   worktrees: Map<string, string>
   shuttingDown: Set<string>
+}
+
+interface PersistedWorker {
+  spec: WorkerSpec
+  sessionId: string
+  status: WorkerStatus
+  rounds: number
+  lastOutput?: string
+  error?: string
+  usage: WorkerUsage
+  workspace?: string
+}
+
+interface PersistedTeam {
+  version: 1
+  id: string
+  objective: string
+  mode: TeamLaunchConfig['mode']
+  createdAt: number
+  maxRounds: number
+  maxMessages: number
+  memberSpecs: WorkerSpec[]
+  tasks: TeamTask[]
+  messages: TeamMessage[]
+  nextMessageId: number
+  leadSessionId?: string
+  workers: PersistedWorker[]
 }
 
 const DEFAULT_ROUNDS = 8
@@ -177,6 +206,8 @@ export class TeamService extends Service implements TeamControl {
   private readonly defaultRounds: number
   private readonly defaultMessages: number
   private readonly useWorktrees: boolean
+  private readonly stateDir?: string
+  private saveTimer?: NodeJS.Timeout
 
   constructor(ctx: Context, config: TeamServiceConfig = {}) {
     super(ctx, 'team')
@@ -184,6 +215,7 @@ export class TeamService extends Service implements TeamControl {
     this.defaultRounds = config.maxRounds ?? DEFAULT_ROUNDS
     this.defaultMessages = config.maxMessages ?? DEFAULT_MESSAGES
     this.useWorktrees = config.worktrees ?? false
+    this.stateDir = config.stateDir ?? (ctx.sessions.store ? join(ctx.sessions.store.dir, 'teams') : undefined)
 
     for (const tool of createTeamTools(this)) ctx.tools.register(tool)
     ctx.systemPrompt.register({
@@ -198,7 +230,8 @@ export class TeamService extends Service implements TeamControl {
     ctx.on('agent/tool-call', (agent, call) => this.onToolCall(agent, call))
     ctx.on('agent/tool-result', (agent, block) => this.onToolResult(agent, block))
 
-    ctx.effect(() => () => this.disposeTeam(), 'ctx.team')
+    ctx.effect(() => () => this.disposeTeam(false), 'ctx.team')
+    this.restoreState()
   }
 
   hasTeam(): boolean {
@@ -248,10 +281,11 @@ export class TeamService extends Service implements TeamControl {
         team.workers.set(spec.name, this.createWorkerRuntime(team, spec, lead, workspace))
       }
       this.emitChange()
+      this.writeState(team)
       for (const worker of team.workers.values()) this.startWorker(team, worker)
       return this.snapshot()
     } catch (error) {
-      this.disposeTeam()
+      this.disposeTeam(true)
       throw error
     }
   }
@@ -442,7 +476,7 @@ export class TeamService extends Service implements TeamControl {
       this.emitChange()
       return this.snapshot()
     }
-    this.disposeTeam()
+    this.disposeTeam(true)
     return before
   }
 
@@ -467,6 +501,11 @@ export class TeamService extends Service implements TeamControl {
   actorOf(agent: Agent): string {
     const name = this.workerNameOf(agent)
     if (name) return name
+    if (this.team && !this.team.lead) {
+      this.team.lead = agent
+      this.emitChange()
+      return LEAD_NAME
+    }
     if (this.team && this.team.lead === agent) return LEAD_NAME
     throw new Error('This team tool is only available to the active team and its lead.')
   }
@@ -475,19 +514,24 @@ export class TeamService extends Service implements TeamControl {
     return this.team?.lead
   }
 
-  private createWorkerRuntime(team: TeamRuntime, spec: WorkerSpec, lead: Agent, workspace?: string): WorkerRuntime {
-    const session = this.ctx.sessions.create(`${team.id}-${spec.name}`)
+  private createWorkerRuntime(
+    team: TeamRuntime,
+    spec: WorkerSpec,
+    lead: Agent | undefined,
+    workspace?: string,
+    session = this.ctx.sessions.create(`${team.id}-${spec.name}`),
+  ): WorkerRuntime {
     const tools = [...new Set<string>([...(spec.tools ?? DEFAULT_WORKER_TOOLS), 'team_message', 'team_task'])]
     const agent = this.ctx.agents.create({
       session,
       system: this.buildWorkerSystemPrompt(team, spec, workspace),
       includeSystemPrompt: false,
       tools,
-      provider: lead.options.provider,
-      model: lead.options.model,
-      ...lead.options.temperature === undefined ? {} : { temperature: lead.options.temperature },
-      ...lead.options.maxTokens === undefined ? {} : { maxTokens: lead.options.maxTokens },
-      ...lead.options.contextWindow === undefined ? {} : { contextWindow: lead.options.contextWindow },
+      provider: lead?.options.provider,
+      model: lead?.options.model,
+      ...lead?.options.temperature === undefined ? {} : { temperature: lead.options.temperature },
+      ...lead?.options.maxTokens === undefined ? {} : { maxTokens: lead.options.maxTokens },
+      ...lead?.options.contextWindow === undefined ? {} : { contextWindow: lead.options.contextWindow },
       ...workspace === undefined ? {} : { cwd: workspace },
     })
     return {
@@ -517,10 +561,12 @@ export class TeamService extends Service implements TeamControl {
   }
 
   private deliverToLead(team: TeamRuntime, message: TeamMessage): void {
+    const lead = team.lead
+    if (!lead) return
     const text = `[teammate ${message.from} → ${message.to}]\n${message.content}`
     try {
-      if (team.lead.status === 'running') team.lead.steer(text)
-      else team.lead.send(text)
+      if (lead.status === 'running') lead.steer(text)
+      else lead.send(text)
     } catch {
       // The lead may have been disposed; the message stays in the log.
     }
@@ -699,6 +745,111 @@ export class TeamService extends Service implements TeamControl {
     } catch {}
   }
 
+  /** Flush pending team state to disk. */
+  flush(): void {
+    if (!this.team) return
+    this.writeState(this.team)
+  }
+
+  private writeState(team: TeamRuntime): void {
+    if (!this.stateDir) return
+    const state: PersistedTeam = {
+      version: 1,
+      id: team.id,
+      objective: team.objective,
+      mode: team.mode,
+      createdAt: team.createdAt,
+      maxRounds: team.maxRounds,
+      maxMessages: team.maxMessages,
+      memberSpecs: team.memberSpecs,
+      tasks: team.tasks.toJSON(),
+      messages: team.messages,
+      nextMessageId: team.nextMessageId,
+      ...team.lead === undefined ? {} : { leadSessionId: team.lead.id },
+      workers: [...team.workers.values()].map(worker => ({
+        spec: worker.spec,
+        sessionId: worker.agent.id,
+        status: worker.status,
+        rounds: worker.rounds,
+        ...worker.lastOutput === undefined ? {} : { lastOutput: worker.lastOutput },
+        ...worker.error === undefined ? {} : { error: worker.error },
+        usage: worker.usage,
+        ...team.worktrees.has(worker.spec.name) ? { workspace: team.worktrees.get(worker.spec.name)! } : {},
+      })),
+    }
+    try {
+      mkdirSync(this.stateDir, { recursive: true })
+      writeFileSync(join(this.stateDir, 'team.json'), JSON.stringify(state), 'utf8')
+    } catch {
+      // Persistence is best-effort; a failed write must not break the team.
+    }
+  }
+
+  private clearState(): void {
+    if (!this.stateDir) return
+    try { rmSync(join(this.stateDir, 'team.json'), { force: true }) } catch {}
+  }
+
+  private scheduleSave(): void {
+    if (!this.stateDir || this.saveTimer) return
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = undefined
+      this.flush()
+    }, 100)
+    this.saveTimer.unref?.()
+  }
+
+  private restoreState(): void {
+    if (!this.stateDir) return
+    let state: PersistedTeam
+    try {
+      state = JSON.parse(readFileSync(join(this.stateDir, 'team.json'), 'utf8')) as PersistedTeam
+    } catch {
+      return
+    }
+    if (!state || state.version !== 1 || !state.id || this.team) return
+    const team: TeamRuntime = {
+      id: state.id,
+      objective: state.objective ?? '',
+      mode: state.mode ?? 'parallel',
+      createdAt: state.createdAt ?? Date.now(),
+      maxRounds: state.maxRounds ?? this.defaultRounds,
+      maxMessages: state.maxMessages ?? this.defaultMessages,
+      memberSpecs: Array.isArray(state.memberSpecs) ? state.memberSpecs : [],
+      workers: new Map(),
+      tasks: new TaskBoard(),
+      messages: Array.isArray(state.messages) ? state.messages : [],
+      nextMessageId: state.nextMessageId ?? 1,
+      worktrees: new Map(),
+      shuttingDown: new Set(),
+    }
+    team.tasks.restore(Array.isArray(state.tasks) ? state.tasks : [])
+    for (const worker of state.workers ?? []) {
+      if (!worker?.spec?.name || !worker.sessionId) continue
+      const workspace = worker.workspace && existsSync(worker.workspace) ? worker.workspace : undefined
+      const runtime = this.createWorkerRuntime(
+        team,
+        worker.spec,
+        undefined,
+        workspace,
+        this.ctx.sessions.open(worker.sessionId),
+      )
+      runtime.status = worker.status === 'working' ? 'idle' : worker.status ?? 'idle'
+      runtime.rounds = worker.rounds ?? 0
+      runtime.lastOutput = worker.lastOutput
+      runtime.error = worker.error
+      runtime.usage = { ...emptyUsage(), ...worker.usage }
+      runtime.leadMessagesAtRunStart = this.countLeadMessages(team, worker.spec.name)
+      team.workers.set(worker.spec.name, runtime)
+    }
+    this.team = team
+    if (state.leadSessionId) {
+      const lead = this.ctx.agents.get(state.leadSessionId)
+      if (lead) team.lead = lead
+    }
+    this.ctx.emit('team/change', this.snapshot())
+  }
+
   private validateLaunchConfig(config: TeamLaunchConfig): void {
     if (!config.objective.trim()) throw new Error('Team objective is required.')
     if (config.objective.length > 20_000) throw new Error('Team objective is too long (max 20,000 characters).')
@@ -782,7 +933,7 @@ export class TeamService extends Service implements TeamControl {
     team.shuttingDown.delete(worker.spec.name)
   }
 
-  private disposeTeam(): void {
+  private disposeTeam(deleteState: boolean): void {
     const team = this.team
     if (!team) return
     for (const worker of [...team.workers.values()]) {
@@ -794,8 +945,11 @@ export class TeamService extends Service implements TeamControl {
       }
       this.removeWorktree(team, worker.spec.name)
     }
+    const snapshot = this.emptySnapshot(team)
+    if (deleteState) this.clearState()
+    else this.writeState(team)
     this.team = undefined
-    this.ctx.emit('team/change', { ...this.emptySnapshot(team) })
+    this.ctx.emit('team/change', { ...snapshot })
   }
 
   private emptySnapshot(team: TeamRuntime): TeamSnapshot {
@@ -854,6 +1008,7 @@ export class TeamService extends Service implements TeamControl {
 
   private emitChange(): void {
     this.ctx.emit('team/change', this.snapshot())
+    this.scheduleSave()
   }
 
   private requireTeam(): TeamRuntime {

@@ -25,6 +25,7 @@ import type { AgentOptions } from './types.ts'
 import { CompactionService } from './compaction-service.ts'
 import { codingPrompt, type CodingPromptConfig } from './coding-prompt.ts'
 import { LlmService } from './llm.ts'
+import { type McpConfig, mcpServers } from './mcp.ts'
 import { type SkillsConfig, SkillsService } from './skills.ts'
 import { SessionService } from './session.ts'
 import type { SessionServiceConfig } from './session.ts'
@@ -43,6 +44,7 @@ export * from './system-prompt.ts'
 export * from './coding-prompt.ts'
 export * from './prompt-templates.ts'
 export * from './skills.ts'
+export * from './mcp.ts'
 export * from './truncate.ts'
 export * from './output-files.ts'
 export * from './output-accumulator.ts'
@@ -71,12 +73,15 @@ export interface HarnessConfig {
   codingPrompt?: CodingPromptConfig | false
   /** Skill discovery; `false` disables it. */
   skills?: SkillsConfig | false
+  /** MCP stdio servers; omitted/`false` disables them. */
+  mcp?: McpConfig | false
 }
 
 /** Standard composition: settings, llm, tools, prompt, sessions, agents. */
 export function agentHarness(ctx: Context, config: HarnessConfig = {}): void {
   ctx.plugin(LlmService)
   ctx.plugin(ToolsService)
+  if (config.mcp !== false && config.mcp) ctx.plugin(mcpServers, config.mcp)
   ctx.plugin(SettingsService, config.settings ?? {})
   ctx.plugin(SystemPromptService)
   if (config.codingPrompt !== false) ctx.plugin(codingPrompt, config.codingPrompt ?? {})
@@ -90,6 +95,7 @@ export function agentHarness(ctx: Context, config: HarnessConfig = {}): void {
 export async function mountHarness(ctx: Context, config: HarnessConfig = {}): Promise<void> {
   await ctx.plugin(LlmService)
   await ctx.plugin(ToolsService)
+  if (config.mcp !== false && config.mcp) await ctx.plugin(mcpServers, config.mcp)
   await ctx.plugin(SettingsService, config.settings ?? {})
   await ctx.plugin(SystemPromptService)
   if (config.codingPrompt !== false) await ctx.plugin(codingPrompt, config.codingPrompt ?? {})
