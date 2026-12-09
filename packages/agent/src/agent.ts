@@ -19,6 +19,7 @@ import type {
   AssistantStreamFrame,
   BranchResult,
   BranchSummaryEntry,
+  ContentBlock,
   FinishReason,
   GenerateOptions,
   Message,
@@ -109,16 +110,16 @@ export class Agent {
   }
 
   /** Enqueue a user message and open a turn when idle. */
-  send(input: string | Message): void {
+  send(input: string | ContentBlock[] | Message): void {
     if (this.disposed) throw new Error(`agent "${this.id}" is disposed`)
-    this.nextTurn.push(typeof input === 'string' ? createUserMessage(input) : input)
+    this.nextTurn.push(toUserMessage(input))
     this.wake()
   }
 
   /** Enqueue a user message for the running turn's next step boundary. */
-  steer(input: string | Message): void {
+  steer(input: string | ContentBlock[] | Message): void {
     if (this.disposed) throw new Error(`agent "${this.id}" is disposed`)
-    this.nextStep.push(typeof input === 'string' ? createUserMessage(input) : input)
+    this.nextStep.push(toUserMessage(input))
     this.wake()
   }
 
@@ -251,7 +252,8 @@ export class Agent {
     const system = this.renderSystem()
     const history = this.session.deriveMessages()
     const contextWindow = this.options.contextWindow ?? 0
-    const reserved = (this.options.maxTokens ?? 0) + (system ? estimateTokens(system) : 0)
+    const toolsTokens = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) : 0
+    const reserved = (this.options.maxTokens ?? 0) + (system ? estimateTokens(system) : 0) + toolsTokens
     const budget = contextWindow > 0 ? contextWindow - reserved : 0
     const messages = compactMessages(history, budget)
     const proposed: GenerateOptions = {
@@ -499,6 +501,7 @@ export class Agent {
         tokensBefore,
         provider: this.options.provider,
         model: this.options.model,
+        force,
         signal,
       })
       if (!entry) return
@@ -704,6 +707,11 @@ function usageCost(usage: TokenUsage, pricing?: ModelPricing): number | undefine
     + (usage.cacheReadTokens ?? 0) / 1_000_000 * (pricing.cacheReadPerMillion ?? 0)
     + (usage.cacheWriteTokens ?? 0) / 1_000_000 * (pricing.cacheWritePerMillion ?? 0)
   return cost > 0 ? cost : 0
+}
+
+function toUserMessage(input: string | ContentBlock[] | Message): Message {
+  if (typeof input === 'string' || Array.isArray(input)) return createUserMessage(input)
+  return input
 }
 
 /** Concatenated text of a user message, used when a branch returns it to the editor. */

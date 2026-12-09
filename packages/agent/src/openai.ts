@@ -11,6 +11,7 @@ import { LlmError } from './llm.ts'
 import type {
   FinishReason,
   GenerateOptions,
+  ImageBlock,
   LlmAdapter,
   Message,
   StreamChunk,
@@ -108,14 +109,32 @@ export class OpenAIAdapter implements LlmAdapter {
 
 function toOpenAIMessages(options: GenerateOptions): unknown[] {
   const messages: unknown[] = []
+  const pendingToolImages: ImageBlock[] = []
+  const flushToolImages = () => {
+    if (pendingToolImages.length === 0) return
+    const parts: unknown[] = [{ type: 'text', text: '[Tool image output]' }]
+    for (const image of pendingToolImages.splice(0)) {
+      const part = toOpenAIImagePart(image)
+      if (part) parts.push(part)
+    }
+    if (parts.length > 1) messages.push({ role: 'user', content: parts })
+  }
+
   if (options.system) messages.push({ role: 'system', content: options.system })
   for (const message of options.messages) {
+    if (message.role !== 'tool') flushToolImages()
     switch (message.role) {
       case 'user':
+        messages.push({ role: 'user', content: toOpenAIUserContent(message) })
+        break
       case 'system':
-        messages.push({ role: message.role, content: textOf(message) })
+        messages.push({ role: 'system', content: textOf(message) })
         break
       case 'assistant': {
+        const reasoning = message.content
+          .filter(block => block.type === 'reasoning')
+          .map(block => (block as { text: string }).text)
+          .join('')
         const toolCalls = message.content
           .filter((block): block is ToolCallBlock => block.type === 'tool-call')
           .map(block => ({
@@ -126,6 +145,7 @@ function toOpenAIMessages(options: GenerateOptions): unknown[] {
         messages.push({
           role: 'assistant',
           content: textOf(message) || null,
+          ...reasoning ? { reasoning_content: reasoning } : {},
           ...toolCalls.length > 0 ? { tool_calls: toolCalls } : {},
         })
         break
@@ -134,12 +154,41 @@ function toOpenAIMessages(options: GenerateOptions): unknown[] {
         for (const block of message.content) {
           if (block.type === 'tool-result') {
             messages.push({ role: 'tool', tool_call_id: block.id, content: block.content })
+            if (block.images && block.images.length > 0) pendingToolImages.push(...block.images)
           }
         }
         break
     }
   }
+  flushToolImages()
   return messages
+}
+
+function toOpenAIUserContent(message: Message): string | unknown[] {
+  const hasImage = message.content.some(block => block.type === 'image')
+  if (!hasImage) return textOf(message)
+  const parts: unknown[] = []
+  for (const block of message.content) {
+    if (block.type === 'text') {
+      if (block.text.length > 0) parts.push({ type: 'text', text: block.text })
+    } else if (block.type === 'image') {
+      const part = toOpenAIImagePart(block)
+      if (part) parts.push(part)
+    }
+  }
+  return parts.length > 0 ? parts : ''
+}
+
+function toOpenAIImagePart(block: ImageBlock): unknown | undefined {
+  const url = block.url ?? (block.data ? `data:${block.mimeType};base64,${block.data}` : undefined)
+  if (!url) return undefined
+  return {
+    type: 'image_url',
+    image_url: {
+      url,
+      ...block.detail ? { detail: block.detail } : {},
+    },
+  }
 }
 
 function toOpenAITools(options: GenerateOptions): unknown[] {

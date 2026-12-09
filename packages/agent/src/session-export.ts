@@ -59,7 +59,7 @@ export function writeSessionExport(
 function renderEvent(event: SessionEvent): string | undefined {
   switch (event.type) {
     case 'user/message':
-      return `## User\n\n${textOf(event.data?.message)}`
+      return `## User\n\n${renderUserContent(event.data?.message)}`
     case 'assistant/message':
       return renderAssistant(event)
     case 'tool/result':
@@ -95,11 +95,27 @@ function renderToolResult(event: SessionEvent): string | undefined {
   const message = event.data?.message as Message | undefined
   if (!message) return undefined
   const result = message.content.find(block => block.type === 'tool-result') as
-    | { name?: string; content?: string; isError?: boolean }
+    | { name?: string; content?: string; images?: { mimeType: string }[]; isError?: boolean }
     | undefined
   if (!result) return undefined
   const title = `### Tool result: ${result.name ?? 'tool'}${result.isError ? ' (error)' : ''}`
-  return `${title}\n\n${fence(result.content ?? '', 'text')}`
+  const body = fence(result.content ?? '', 'text')
+  if (!result.images || result.images.length === 0) return `${title}\n\n${body}`
+  const imageNote = result.images.map(image => `[image: ${image.mimeType}]`).join(', ')
+  return `${title}\n\n${body}\n\n_Attached: ${imageNote}_`
+}
+
+function renderUserContent(message: Message | undefined): string {
+  if (!message) return ''
+  const parts: string[] = []
+  for (const block of message.content) {
+    if (block.type === 'text' && block.text.trim()) {
+      parts.push(block.text.trim())
+    } else if (block.type === 'image') {
+      parts.push(block.url && !block.url.startsWith('data:') ? `![image](${block.url})` : `[image: ${block.mimeType}]`)
+    }
+  }
+  return parts.join('\n\n')
 }
 
 function textOf(message: Message | undefined): string {

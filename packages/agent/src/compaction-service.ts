@@ -45,6 +45,8 @@ export interface CompactionServiceConfig {
   instructions?: string
   /** Override the summarization system prompt. */
   system?: string
+  /** Minimum estimated tokens in `toSummarize` before spending an LLM summary call. */
+  minSummarizeTokens?: number
 }
 
 /** One branch-summarization request, prepared by the agent. */
@@ -57,6 +59,8 @@ export interface BranchSummaryRequest {
   /** Context window used to budget the serialized conversation. */
   contextWindow?: number
   customInstructions?: string
+  /** Bypass the minimum-prefix guard (used during overflow recovery). */
+  force?: boolean
   signal?: AbortSignal
 }
 
@@ -70,6 +74,8 @@ export interface CompactionRequest {
   /** Estimated tokens before compaction. */
   tokensBefore?: number
   customInstructions?: string
+  /** Bypass the minimum-prefix guard (used during overflow recovery). */
+  force?: boolean
   signal?: AbortSignal
 }
 
@@ -113,6 +119,11 @@ export class CompactionService extends Service {
     if (previousSummary && toSummarize[0]?.id.startsWith('compaction')) toSummarize = toSummarize.slice(1)
     if (toSummarize.length === 0) return undefined
 
+    const summarizedTokens = estimateMessagesTokens(toSummarize)
+    const minSummarizeTokens = this.config.minSummarizeTokens
+      ?? Math.min(800, Math.max(64, Math.floor(settings.keepRecentTokens * 0.4)))
+    if (!request.force && summarizedTokens < minSummarizeTokens) return undefined
+
     const fileOps = createFileOps()
     extractFileOpsFromMessages(toSummarize, fileOps)
     const { readFiles, modifiedFiles } = computeFileLists(fileOps)
@@ -123,7 +134,7 @@ export class CompactionService extends Service {
     })
     const maxTokens = Math.max(
       256,
-      Math.min(this.config.maxSummaryTokens ?? 8192, Math.floor(settings.reserveTokens * 0.8)),
+      Math.min(this.config.maxSummaryTokens ?? 2048, Math.floor(settings.reserveTokens * 0.35)),
     )
 
     const options: GenerateOptions = {
@@ -150,8 +161,12 @@ export class CompactionService extends Service {
 
     const fullSummary = summary + formatFileOperations(readFiles, modifiedFiles)
     const keptMessages = messages.slice(firstKeptIndex)
+    const summaryTokens = estimateTokens(fullSummary) + 4
+    // Skip checkpoints that would actually grow the projected context.
+    if (!request.force && summaryTokens >= summarizedTokens) return undefined
+
     const tokensBefore = request.tokensBefore ?? estimateMessagesTokens(messages)
-    const tokensAfter = estimateTokens(fullSummary) + 4 + estimateMessagesTokens(keptMessages)
+    const tokensAfter = summaryTokens + estimateMessagesTokens(keptMessages)
 
     return {
       summary: fullSummary,

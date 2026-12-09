@@ -94,7 +94,7 @@ declare module 'cordis' {
 }
 
 /** One block of model- or user-authored content. */
-export type ContentBlock = TextBlock | ReasoningBlock | ToolCallBlock | ToolResultBlock
+export type ContentBlock = TextBlock | ReasoningBlock | ImageBlock | ToolCallBlock | ToolResultBlock
 
 export interface TextBlock {
   type: 'text'
@@ -104,6 +104,22 @@ export interface TextBlock {
 export interface ReasoningBlock {
   type: 'reasoning'
   text: string
+}
+
+/** Optional provider detail hint for an image block. */
+export type ImageDetail = 'auto' | 'low' | 'high'
+
+/** An image content block, carrying either base64 bytes or a URL/data URI. */
+export interface ImageBlock {
+  type: 'image'
+  /** MIME type such as `image/png`, `image/jpeg`, `image/webp`, or `image/gif`. */
+  mimeType: string
+  /** Base64-encoded image bytes without a `data:` prefix. */
+  data?: string
+  /** Remote HTTP(S) URL or `data:` URI. */
+  url?: string
+  /** Optional provider detail level (`auto`, `low`, or `high`). */
+  detail?: ImageDetail
 }
 
 /** A tool invocation requested by the model; `arguments` stays raw JSON. */
@@ -120,6 +136,7 @@ export interface ToolResultBlock {
   id: string
   name: string
   content: string
+  images?: ImageBlock[]
   isError?: boolean
 }
 
@@ -227,6 +244,8 @@ export interface ToolExecutionInput extends ToolCallContext {
 /** Outcome of one tool dispatch. */
 export interface ToolResult {
   content: string
+  /** Optional images returned alongside the text result (for example from `read`). */
+  images?: ImageBlock[]
   isError?: boolean
 }
 

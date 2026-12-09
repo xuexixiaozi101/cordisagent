@@ -19,15 +19,20 @@ export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4)
 }
 
+/** Fixed token heuristic per image block (base64 length wildly overestimates vision tokens). */
+export const IMAGE_TOKEN_ESTIMATE = 1000
+
 function blockTokens(block: ContentBlock): number {
   switch (block.type) {
     case 'text':
     case 'reasoning':
       return estimateTokens(block.text)
+    case 'image':
+      return IMAGE_TOKEN_ESTIMATE
     case 'tool-call':
       return estimateTokens(block.name) + estimateTokens(block.arguments)
     case 'tool-result':
-      return estimateTokens(block.content)
+      return estimateTokens(block.content) + (block.images?.length ?? 0) * IMAGE_TOKEN_ESTIMATE
   }
 }
 
@@ -135,21 +140,88 @@ export function findCutPoint(messages: Message[], keepRecentTokens: number): Cut
 }
 
 /**
- * Drop oldest messages until the list fits `budget`. The most recent message is
- * always kept, and a leading `tool` result is never left orphaned. Used as the
- * no-summarizer fallback.
+ * Drop oldest complete exchanges until the list fits `budget`, never returning
+ * an empty list or orphaning a tool result. When the remaining messages still
+ * exceed `budget` (for example a single turn with several large `read` results),
+ * oversized tool results are middle-truncated proportionally so both headers
+ * and trailing code stay visible.
  */
 export function compactMessages(messages: Message[], budget: number): Message[] {
-  if (budget <= 0) return messages
+  if (budget <= 0 || messages.length === 0) return messages
   let total = estimateMessagesTokens(messages)
   if (total <= budget) return messages
 
-  let cut = 0
-  while (cut < messages.length - 1 && total > budget) {
-    total -= estimateMessageTokens(messages[cut++])
+  // Valid cut boundaries are non-tool messages (so tool results stay paired with their assistant call).
+  const starts: number[] = []
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role !== 'tool') starts.push(i)
   }
-  while (cut < messages.length && messages[cut].role === 'tool') cut++
-  return cut === 0 ? messages : messages.slice(cut)
+
+  // Keep the leading user prompt / compaction summary anchored when it fits comfortably in the budget.
+  const anchorFirst = messages[0].role === 'user' && estimateMessageTokens(messages[0]) <= Math.floor(budget * 0.3)
+  let kept: Message[]
+  if (anchorFirst && starts.length >= 2) {
+    let dropFrom = starts[1]
+    for (let s = 2; s < starts.length && total > budget; s++) {
+      const nextCut = starts[s]
+      for (let i = dropFrom; i < nextCut; i++) total -= estimateMessageTokens(messages[i])
+      dropFrom = nextCut
+    }
+    kept = dropFrom === starts[1] ? messages : [messages[0], ...messages.slice(dropFrom)]
+  } else {
+    let cut = 0
+    for (let s = 1; s < starts.length && total > budget; s++) {
+      const nextCut = starts[s]
+      for (let i = cut; i < nextCut; i++) total -= estimateMessageTokens(messages[i])
+      cut = nextCut
+    }
+    kept = cut === 0 ? messages : messages.slice(cut)
+  }
+
+  if (estimateMessagesTokens(kept) <= budget) return kept
+  return pruneToolResultsToBudget(kept, budget)
+}
+
+function pruneToolResultsToBudget(messages: Message[], budget: number): Message[] {
+  const total = estimateMessagesTokens(messages)
+  if (total <= budget) return messages
+
+  const toolChars: number[] = []
+  let totalToolChars = 0
+  for (const msg of messages) {
+    if (msg.role !== 'tool') continue
+    for (const block of msg.content) {
+      if (block.type === 'tool-result') {
+        toolChars.push(block.content.length)
+        totalToolChars += block.content.length
+      }
+    }
+  }
+  if (totalToolChars === 0) return messages
+
+  const excessChars = (total - budget) * 4
+  const minKeepPerBlock = 240
+  const targetTotalChars = Math.max(minKeepPerBlock * toolChars.length, totalToolChars - excessChars)
+  const ratio = Math.min(1, targetTotalChars / totalToolChars)
+
+  return messages.map((msg) => {
+    if (msg.role !== 'tool') return msg
+    let changed = false
+    const content = msg.content.map((block) => {
+      if (block.type !== 'tool-result') return block
+      const limit = Math.max(minKeepPerBlock, Math.floor(block.content.length * ratio))
+      if (block.content.length <= limit) return block
+      changed = true
+      const headLen = Math.floor(limit * 0.4)
+      const tailLen = Math.max(0, limit - headLen)
+      const omitted = block.content.length - headLen - tailLen
+      const head = block.content.slice(0, headLen)
+      const tail = block.content.slice(block.content.length - tailLen)
+      const pruned = `${head}\n\n[... ${omitted} chars truncated to fit context budget ...]\n\n${tail}`
+      return { ...block, content: pruned }
+    })
+    return changed ? { ...msg, content } : msg
+  })
 }
 
 // ============================================================================
@@ -225,8 +297,8 @@ export function serializeConversation(messages: Message[]): string {
   const parts: string[] = []
   for (const message of messages) {
     if (message.role === 'user') {
-      const text = textOf(message)
-      if (text) parts.push(`[User]: ${text}`)
+      const content = userSummaryContent(message)
+      if (content) parts.push(`[User]: ${content}`)
       continue
     }
     if (message.role === 'assistant') {
@@ -243,11 +315,24 @@ export function serializeConversation(messages: Message[]): string {
       continue
     }
     if (message.role === 'tool') {
-      const text = textOf(message)
-      if (text) parts.push(`[Tool result]: ${truncateForSummary(text, TOOL_RESULT_MAX_CHARS)}`)
+      for (const block of message.content) {
+        if (block.type === 'tool-result') {
+          const text = block.content
+          if (text) parts.push(`[Tool result (${block.name})]: ${truncateForSummary(text, TOOL_RESULT_MAX_CHARS)}`)
+        }
+      }
     }
   }
   return parts.join('\n\n')
+}
+
+function userSummaryContent(message: Message): string {
+  const parts: string[] = []
+  for (const block of message.content) {
+    if (block.type === 'text' && block.text) parts.push(block.text)
+    else if (block.type === 'image') parts.push(`[image: ${block.mimeType}]`)
+  }
+  return parts.join('\n')
 }
 
 function textOf(message: Message): string {

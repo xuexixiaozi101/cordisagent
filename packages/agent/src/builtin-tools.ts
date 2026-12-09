@@ -120,12 +120,12 @@ export const builtinTools = {
 function timeTool(): ToolDefinition {
   return {
     name: 'get_time',
-    description: 'Return the current time, optionally in a named timezone and as ISO-8601 or Unix epoch seconds.',
+    description: 'Current time (ISO-8601 or Unix epoch).',
     parameters: {
       type: 'object',
       properties: {
-        timezone: { type: 'string', description: 'IANA timezone, e.g. "Asia/Shanghai". Default "UTC".' },
-        format: { type: 'string', enum: ['iso', 'epoch'], description: 'Output format. Default "iso".' },
+        timezone: { type: 'string', description: 'IANA timezone (default "UTC").' },
+        format: { type: 'string', enum: ['iso', 'epoch'], description: 'Default "iso".' },
       },
       required: [],
     },
@@ -149,14 +149,14 @@ function timeTool(): ToolDefinition {
 function readTool(cwd: string, maxBytes: number, maxLines: number, maxFileBytes: number): ToolDefinition {
   return {
     name: 'read',
-    description: 'Read a UTF-8 text file as numbered lines. Reports the total line count and whether output was truncated.',
+    description: 'Read a UTF-8 text file (numbered lines) or image (PNG/JPEG/WebP/GIF).',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'File path, absolute or relative to cwd.' },
-        offset: { type: 'integer', description: 'First line to return (1-based). Default 1.' },
-        limit: { type: 'integer', description: 'Maximum number of lines to return.' },
-        cwd: { type: 'string', description: 'Working directory for resolving path. Default the tool working directory.' },
+        path: { type: 'string', description: 'File path.' },
+        offset: { type: 'integer', description: '1-based start line.' },
+        limit: { type: 'integer', description: 'Max lines.' },
+        cwd: { type: 'string', description: 'Override cwd.' },
       },
       required: ['path'],
     },
@@ -183,6 +183,13 @@ function readTool(cwd: string, maxBytes: number, maxLines: number, maxFileBytes:
         buffer = await fs.readFile(file)
       } catch (error) {
         return failure(`cannot read "${path}": ${message(error)}`)
+      }
+      const imageMime = detectImageMimeType(buffer)
+      if (imageMime) {
+        return {
+          content: `Read image "${path}" (${imageMime}, ${formatSize(buffer.length)})`,
+          images: [{ type: 'image', mimeType: imageMime, data: buffer.toString('base64') }],
+        }
       }
       if (buffer.includes(0)) return failure(`cannot read "${path}": it looks like a binary file`)
 
@@ -221,20 +228,15 @@ function readTool(cwd: string, maxBytes: number, maxLines: number, maxFileBytes:
 function bashTool(cwd: string, defaultTimeout: number, maxOutputBytes: number, maxOutputLines: number): ToolDefinition {
   return {
     name: 'bash',
-    description: [
-      'Run a shell command with optional cwd, stdin, env, and timeout.',
-      `Output is truncated to the last ${maxOutputLines} lines or ${formatSize(maxOutputBytes)} (whichever is hit first);`,
-      'when truncated, the full output is saved to a temp file.',
-      'Returns exitCode, stdout, and stderr separately.',
-    ].join(' '),
+    description: `Run a shell command. Output tails to ${maxOutputLines} lines / ${formatSize(maxOutputBytes)} (full output spills to temp file).`,
     parameters: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'Shell command to execute.' },
-        cwd: { type: 'string', description: 'Working directory. Default the tool working directory.' },
-        timeout: { type: 'integer', description: `Timeout in milliseconds. Default ${defaultTimeout}.` },
-        stdin: { type: 'string', description: 'Text piped to the command stdin, then closed.' },
-        env: { type: 'object', description: 'Extra environment variables merged over process.env.', additionalProperties: { type: 'string' } },
+        command: { type: 'string', description: 'Shell command.' },
+        cwd: { type: 'string', description: 'Override cwd.' },
+        timeout: { type: 'integer', description: `Timeout ms (default ${defaultTimeout}).` },
+        stdin: { type: 'string', description: 'Stdin text.' },
+        env: { type: 'object', description: 'Extra env vars.', additionalProperties: { type: 'string' } },
       },
       required: ['command'],
     },
@@ -290,16 +292,16 @@ function renderStream(label: string, snapshot: OutputSnapshot): string {
 function editTool(cwd: string, mutations: FileMutationQueue): ToolDefinition {
   return {
     name: 'edit',
-    description: 'Replace text in a file and return a diff. Exact text requires a unique match unless replaceAll; regex is supported.',
+    description: 'Replace unique exact text (or regex) in a file and return diff.',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'File path, absolute or relative to cwd.' },
-        oldText: { type: 'string', description: 'Exact text, or a regular expression when regex is true.' },
-        newText: { type: 'string', description: 'Replacement text; supports $1 capture references in regex mode.' },
-        replaceAll: { type: 'boolean', description: 'Replace every occurrence instead of requiring exactly one.' },
-        regex: { type: 'boolean', description: 'Treat oldText as a regular expression.' },
-        cwd: { type: 'string', description: 'Working directory for resolving path. Default the tool working directory.' },
+        path: { type: 'string', description: 'File path.' },
+        oldText: { type: 'string', description: 'Exact text or regex.' },
+        newText: { type: 'string', description: 'Replacement text.' },
+        replaceAll: { type: 'boolean', description: 'Replace all matches.' },
+        regex: { type: 'boolean', description: 'Treat oldText as regex.' },
+        cwd: { type: 'string', description: 'Override cwd.' },
       },
       required: ['path', 'oldText', 'newText'],
     },
@@ -388,16 +390,16 @@ function editTool(cwd: string, mutations: FileMutationQueue): ToolDefinition {
 function writeTool(cwd: string, mutations: FileMutationQueue): ToolDefinition {
   return {
     name: 'write',
-    description: 'Write a UTF-8 file. Modes: overwrite (default) or append; optionally refuse existing files or keep a backup.',
+    description: 'Write a UTF-8 file (overwrite or append).',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'File path, absolute or relative to cwd.' },
+        path: { type: 'string', description: 'File path.' },
         content: { type: 'string', description: 'Content to write.' },
-        mode: { type: 'string', enum: ['overwrite', 'append'], description: 'Write mode. Default "overwrite".' },
-        createOnly: { type: 'boolean', description: 'Fail when the file already exists.' },
-        backup: { type: 'boolean', description: 'Copy an existing file to "<path>.bak" before writing.' },
-        cwd: { type: 'string', description: 'Working directory for resolving path. Default the tool working directory.' },
+        mode: { type: 'string', enum: ['overwrite', 'append'], description: 'Default "overwrite".' },
+        createOnly: { type: 'boolean', description: 'Fail if exists.' },
+        backup: { type: 'boolean', description: 'Save .bak copy.' },
+        cwd: { type: 'string', description: 'Override cwd.' },
       },
       required: ['path', 'content'],
     },
@@ -454,21 +456,21 @@ function writeTool(cwd: string, mutations: FileMutationQueue): ToolDefinition {
 function grepTool(cwd: string, ignoredDirs: Set<string>): ToolDefinition {
   return {
     name: 'grep',
-    description: 'Search file contents with a regular expression; supports context lines, invert, count-only, and files-only output.',
+    description: 'Regex search across files.',
     parameters: {
       type: 'object',
       properties: {
-        pattern: { type: 'string', description: 'JavaScript regular expression to search for.' },
-        path: { type: 'string', description: 'File or directory to search. Default cwd.' },
-        cwd: { type: 'string', description: 'Working directory for resolving path. Default the tool working directory.' },
-        glob: { type: 'string', description: 'Only search files whose name or path matches this glob, e.g. "*.ts".' },
-        ignoreCase: { type: 'boolean', description: 'Match case-insensitively.' },
-        invert: { type: 'boolean', description: 'Select non-matching lines.' },
-        contextBefore: { type: 'integer', description: 'Lines of leading context per match.' },
-        contextAfter: { type: 'integer', description: 'Lines of trailing context per match.' },
-        countOnly: { type: 'boolean', description: 'Return per-file match counts instead of lines.' },
-        filesOnly: { type: 'boolean', description: 'Return only the paths of matching files.' },
-        maxResults: { type: 'integer', description: `Maximum matches. Default ${DEFAULT_MAX_RESULTS}.` },
+        pattern: { type: 'string', description: 'JS regex.' },
+        path: { type: 'string', description: 'Target file/dir (default cwd).' },
+        cwd: { type: 'string', description: 'Override cwd.' },
+        glob: { type: 'string', description: 'File glob filter.' },
+        ignoreCase: { type: 'boolean' },
+        invert: { type: 'boolean' },
+        contextBefore: { type: 'integer' },
+        contextAfter: { type: 'integer' },
+        countOnly: { type: 'boolean' },
+        filesOnly: { type: 'boolean' },
+        maxResults: { type: 'integer', description: `Default ${DEFAULT_MAX_RESULTS}.` },
       },
       required: ['pattern'],
     },
@@ -561,15 +563,15 @@ function grepTool(cwd: string, ignoredDirs: Set<string>): ToolDefinition {
 function findTool(cwd: string, ignoredDirs: Set<string>): ToolDefinition {
   return {
     name: 'find',
-    description: 'Find files or directories whose path matches a glob pattern, e.g. "**/*.ts". Returns matches in sorted order with a total.',
+    description: 'Find files/dirs matching a glob (e.g. "**/*.ts").',
     parameters: {
       type: 'object',
       properties: {
-        pattern: { type: 'string', description: 'Glob pattern to match, e.g. "**/*.ts".' },
-        path: { type: 'string', description: 'Directory to search. Default cwd.' },
-        type: { type: 'string', enum: ['f', 'd'], description: 'Only files (f) or directories (d). Default both.' },
-        maxResults: { type: 'integer', description: `Maximum paths to return. Default ${DEFAULT_MAX_RESULTS}.` },
-        cwd: { type: 'string', description: 'Working directory for resolving path. Default the tool working directory.' },
+        pattern: { type: 'string', description: 'Glob pattern.' },
+        path: { type: 'string', description: 'Search dir (default cwd).' },
+        type: { type: 'string', enum: ['f', 'd'], description: 'f=file, d=dir.' },
+        maxResults: { type: 'integer', description: `Default ${DEFAULT_MAX_RESULTS}.` },
+        cwd: { type: 'string', description: 'Override cwd.' },
       },
       required: ['pattern'],
     },
@@ -609,16 +611,16 @@ function findTool(cwd: string, ignoredDirs: Set<string>): ToolDefinition {
 function lsTool(cwd: string, ignoredDirs: Set<string>): ToolDefinition {
   return {
     name: 'ls',
-    description: 'List directory entries with permissions, human-readable size, and mtime. Supports recursion, hidden files, sorting, and a cap.',
+    description: 'List directory entries.',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Directory path. Default cwd.' },
-        cwd: { type: 'string', description: 'Working directory for resolving path. Default the tool working directory.' },
-        recursive: { type: 'boolean', description: 'List nested entries with paths relative to the directory.' },
-        all: { type: 'boolean', description: 'Include dotfiles and dot-directories.' },
-        sort: { type: 'string', enum: ['name', 'size', 'time', 'type'], description: 'Sort order. Default "name".' },
-        maxResults: { type: 'integer', description: `Maximum entries. Default ${DEFAULT_LIST_RESULTS}.` },
+        path: { type: 'string', description: 'Dir path (default cwd).' },
+        cwd: { type: 'string', description: 'Override cwd.' },
+        recursive: { type: 'boolean' },
+        all: { type: 'boolean', description: 'Include dotfiles.' },
+        sort: { type: 'string', enum: ['name', 'size', 'time', 'type'] },
+        maxResults: { type: 'integer', description: `Default ${DEFAULT_LIST_RESULTS}.` },
       },
       required: [],
     },
@@ -1069,6 +1071,27 @@ function limitOutput(content: string, label: string): string {
   const truncation = truncateHead(content, { maxLines: Number.MAX_SAFE_INTEGER })
   if (!truncation.truncated) return content
   return `${truncation.content}\n\n[${label} truncated at ${formatSize(truncation.maxBytes)}; narrow the search or use read with offset/limit]`
+}
+
+function detectImageMimeType(buffer: Buffer): string | undefined {
+  if (buffer.length >= 8
+    && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47
+    && buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a) {
+    return 'image/png'
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg'
+  }
+  if (buffer.length >= 6) {
+    const header = buffer.subarray(0, 6).toString('ascii')
+    if (header === 'GIF87a' || header === 'GIF89a') return 'image/gif'
+  }
+  if (buffer.length >= 12
+    && buffer.subarray(0, 4).toString('ascii') === 'RIFF'
+    && buffer.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return 'image/webp'
+  }
+  return undefined
 }
 
 function message(error: unknown): string {

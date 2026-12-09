@@ -4,7 +4,7 @@
  * @module @cordisjs/plugin-agent/message
  */
 
-import type { ContentBlock, FinishReason, Message, StreamChunk, TokenUsage, ToolResult } from './types.ts'
+import type { ContentBlock, FinishReason, ImageBlock, ImageDetail, Message, StreamChunk, TokenUsage, ToolResult } from './types.ts'
 
 let counter = 0
 
@@ -21,8 +21,32 @@ export function createId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${(++counter).toString(36)}`
 }
 
-export function createUserMessage(text: string): Message {
-  return { id: createId('user'), role: 'user', content: [{ type: 'text', text }] }
+export function createUserMessage(input: string | ContentBlock[]): Message {
+  const content: ContentBlock[] = typeof input === 'string'
+    ? [{ type: 'text', text: input }]
+    : input
+  return { id: createId('user'), role: 'user', content }
+}
+
+export function createImageBlock(
+  source:
+    | { data: string; mimeType: string; detail?: ImageDetail }
+    | { url: string; mimeType?: string; detail?: ImageDetail },
+): ImageBlock {
+  if ('data' in source) {
+    return {
+      type: 'image',
+      mimeType: source.mimeType,
+      data: source.data,
+      ...source.detail ? { detail: source.detail } : {},
+    }
+  }
+  return {
+    type: 'image',
+    mimeType: source.mimeType ?? 'image/*',
+    url: source.url,
+    ...source.detail ? { detail: source.detail } : {},
+  }
 }
 
 export function createAssistantMessage(content: ContentBlock[]): Message {
@@ -56,6 +80,7 @@ export function createToolResultMessage(callId: string, name: string, result: To
       id: callId,
       name,
       content: result.content,
+      ...result.images && result.images.length > 0 ? { images: result.images } : {},
       ...result.isError ? { isError: true } : {},
     }],
   }

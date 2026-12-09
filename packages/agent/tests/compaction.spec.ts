@@ -2,15 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { Context } from 'cordis'
 import {
   CompactionService,
+  compactMessages,
   computeFileLists,
   createAssistantMessage,
   createFileOps,
+  createToolResultMessage,
   createUserMessage,
   estimateContextTokens,
   estimateMessagesTokens,
   extractFileOpsFromMessages,
   findCutPoint,
   formatFileOperations,
+  serializeConversation,
   shouldCompact,
   type Message,
 } from '../src/index.js'
@@ -156,5 +159,32 @@ describe('compaction service', () => {
     expect((projected[0].content[0] as { text: string }).text).toContain('OLD SUMMARY')
     expect(projected[1].id).toBe(kept.id)
     await ctx.fiber.dispose()
+  })
+
+  it('never drops all messages when a single tool-result batch exceeds budget, and prunes tool outputs instead', () => {
+    const user = createUserMessage('Audit all files')
+    const assistant = createAssistantMessage([
+      { type: 'tool-call', id: 'c1', name: 'read', arguments: '{"path":"a.mjs"}' },
+      { type: 'tool-call', id: 'c2', name: 'read', arguments: '{"path":"b.mjs"}' },
+    ])
+    const t1 = createToolResultMessage('c1', 'read', { content: 'HEADER_A\n' + 'x'.repeat(4000) + '\nTAIL_A' })
+    const t2 = createToolResultMessage('c2', 'read', { content: 'HEADER_B\n' + 'y'.repeat(4000) + '\nTAIL_B' })
+
+    const compacted = compactMessages([user, assistant, t1, t2], 600)
+    expect(compacted.length).toBe(4)
+    expect(compacted[0].role).toBe('user')
+    expect(compacted[1].role).toBe('assistant')
+    const content1 = (compacted[2].content[0] as { content: string }).content
+    expect(content1).toContain('HEADER_A')
+    expect(content1).toContain('TAIL_A')
+    expect(content1).toContain('truncated to fit context budget')
+  })
+
+  it('includes tool-result content in serialized conversation for summarization', () => {
+    const serialized = serializeConversation([
+      createUserMessage('check tag'),
+      createToolResultMessage('c1', 'read', { content: 'AUDIT_TAG: AUTH-719' }),
+    ])
+    expect(serialized).toContain('AUDIT_TAG: AUTH-719')
   })
 })

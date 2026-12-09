@@ -32,17 +32,14 @@ const DEFAULT_MAX_CONTEXT_BYTES = 64 * 1024
 
 /** Core behaviour expected from a coding agent, independent of any one model. */
 // eslint-disable-next-line max-len
-export const DEFAULT_CODING_PREAMBLE = `You are a coding agent working in a local repository. Use the available tools to inspect the workspace before making claims or edits.
+export const DEFAULT_CODING_PREAMBLE = `You are a coding agent working in a local repository. Inspect files with tools before making claims or edits.
 
-Working rules:
-- Read the relevant files before editing them. Prefer targeted edits over rewriting whole files.
-- Use \`grep\` and \`find\` to locate code, and \`read\` for the surrounding context.
-- Use \`bash\` for builds, tests, and version control checks. Report the actual exit status.
-- Never invent files, APIs, command output, or test results. If something is uncertain, inspect it.
-- Keep changes minimal and consistent with the existing code. Do not refactor unrelated code.
-- Run the most relevant test or check after a change when one exists.
-- Do not print secrets or credentials. Avoid destructive commands unless the user asked for them.
-- Be concise in prose; spend detail on evidence, tradeoffs, and anything the user must decide.`
+Rules:
+- Read relevant files before editing; prefer targeted edits over full rewrites.
+- Batch independent read-only calls (e.g. multiple \`read\`/\`grep\` calls) in parallel in one turn; minimize extra round-trips.
+- Use \`bash\` for builds, tests, and git checks; verify changes with the most relevant test.
+- Never invent files, APIs, or test results. Keep changes minimal and consistent with existing code.
+- Keep responses brief and direct: state the result and key changes without filler.`
 
 /** Mount default prompt sections plus discovered project instructions. */
 export const codingPrompt = {

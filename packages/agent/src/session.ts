@@ -57,11 +57,16 @@ export interface BranchPoint {
 
 function messageText(message: Message | undefined): string {
   if (!message) return ''
-  return message.content
+  const text = message.content
     .filter(block => block.type === 'text')
     .map(block => (block as { text: string }).text)
     .join('')
     .trim()
+  if (text) return text
+  const images = message.content.filter(block => block.type === 'image').length
+  if (images === 1) return '[image]'
+  if (images > 1) return `[${images} images]`
+  return ''
 }
 
 /** A session: one durable conversation identity plus its tree of events. */
